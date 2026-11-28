@@ -13,6 +13,7 @@ import {
   getCurrentProject,
   getCurrentSession,
   getPinnedMessageId,
+  getTopicIdForChat,
   loadSettings,
   setCurrentProject,
   setCurrentSession,
@@ -95,6 +96,19 @@ describe("app/stores/settings-store chat scopes", () => {
 
     activateChatScope(GROUP_CHAT_ID, 22);
     expect(getCurrentProject()).toEqual(webTiProject);
+  });
+
+  it("remembers the topic each chat uses for outgoing messages", () => {
+    activateChatScope(GROUP_CHAT_ID, 11);
+    expect(getTopicIdForChat(GROUP_CHAT_ID)).toBe(11);
+
+    // Another chat becoming active must not forget the group's topic.
+    activateChatScope(DEFAULT_CHAT_ID);
+    expect(getTopicIdForChat(GROUP_CHAT_ID)).toBe(11);
+
+    // Writing in the group's General topic clears it again.
+    activateChatScope(GROUP_CHAT_ID);
+    expect(getTopicIdForChat(GROUP_CHAT_ID)).toBeUndefined();
   });
 
   it("treats the group's General topic as the group's own scope", () => {

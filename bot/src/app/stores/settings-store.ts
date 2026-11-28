@@ -203,6 +203,19 @@ export function getActiveThreadId(): number | undefined {
   return currentSettings.activeThreadId;
 }
 
+function getChatTopics(): Record<string, number> {
+  return (currentSettings.chatTopics ??= {});
+}
+
+/**
+ * Topic a chat last used. Outgoing messages follow this instead of the active
+ * scope, so a reply to a topic stays in that topic even when another chat has
+ * become active meanwhile.
+ */
+export function getTopicIdForChat(chatId: number): number | undefined {
+  return getChatTopics()[String(chatId)];
+}
+
 /**
  * Makes another scope the active one: the previous scope's values are saved
  * first, then the target scope's project, session and pinned id are loaded.
@@ -219,6 +232,12 @@ export function activateChatScope(chatId: number, threadId?: number): void {
 
   currentSettings.activeChatId = chatId;
   currentSettings.activeThreadId = threadId;
+  const chatTopics = getChatTopics();
+  if (threadId === undefined) {
+    delete chatTopics[String(chatId)];
+  } else {
+    chatTopics[String(chatId)] = threadId;
+  }
   const scope = getChatScopes()[getChatScopeKey(chatId, threadId)] ?? {};
 
   currentSettings.currentProject = scope.project;

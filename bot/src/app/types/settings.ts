@@ -28,6 +28,8 @@ export interface Settings {
   activeChatId?: number | undefined;
   /** Forum topic the active chat scope belongs to; absent for plain chats. */
   activeThreadId?: number | undefined;
+  /** Last forum topic used per chat id, so outgoing messages keep their topic. */
+  chatTopics?: Record<string, number> | undefined;
   chatScopes?: Record<string, ChatScope> | undefined;
   currentProject?: ProjectInfo | undefined;
   currentSession?: SessionInfo | undefined;

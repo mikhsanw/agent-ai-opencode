@@ -8,6 +8,7 @@ import { getCurrentProject } from "../stores/settings-store.js";
 import { activateChatScope } from "../stores/settings-store.js";
 import { detachAttachedSession } from "./attach-service.js";
 import { isForegroundBusy } from "./run-control-service.js";
+import { getCurrentSession } from "./session-service.js";
 
 export type ChatScopeDeps = Pick<
   AppContainer,
@@ -20,16 +21,23 @@ export type ChatScopeDeps = Pick<
   | "pinnedMessageManager"
   | "resetAggregator"
   | "resetInteractions"
+  | "summaryAggregator"
 >;
 
 /**
- * Whether another chat's scope can become active now. The bot follows one
- * project and one session at a time, so a switch waits for the running turn,
- * an open menu question and the prompt queue to be empty.
+ * Whether another scope can become active now. The bot follows one project and
+ * one session at a time, so a switch waits for the running turn, an open menu
+ * question and the prompt queue to be empty. A running turn matters most: its
+ * events have no way to reach a chat that has already been switched away from.
  */
 export function canActivateChatScope(deps: ChatScopeDeps): boolean {
+  const session = getCurrentSession();
+  const hasLiveTurn =
+    session !== null && deps.summaryAggregator.getLiveTurnStartedAt(session.id) !== null;
+
   return (
     !isForegroundBusy(deps) &&
+    !hasLiveTurn &&
     deps.interactionManager.getSnapshot() === null &&
     promptQueue.size() === 0
   );
