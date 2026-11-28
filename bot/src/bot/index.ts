@@ -1,6 +1,6 @@
 import { Bot, Context } from "grammy";
 import { config } from "../config.js";
-import { getCurrentProject } from "../app/stores/settings-store.js";
+import { getActiveChatId, getCurrentProject } from "../app/stores/settings-store.js";
 import type { AppContainer } from "../app/bootstrap/app-container.js";
 import {
   configureAttachPresentation,
@@ -21,6 +21,8 @@ import {
 import { initializePromptHandover } from "./handlers/prompt-handover.js";
 import { normalizeRichMessage } from "./handlers/rich-message-handler.js";
 import { authMiddleware } from "./middleware/auth.js";
+import { createChatScopeMiddleware } from "./middleware/chat-scope.js";
+import { applyActiveTopic } from "./services/topic-routing.js";
 import { interactionGuardMiddleware } from "./middleware/interaction-guard.js";
 import { staleUpdateMiddleware } from "./middleware/stale-update.js";
 import {
@@ -113,7 +115,7 @@ export function createBot(
 
   configureAttachPresentation(createAttachPresentation(container));
 
-  container.setTelegramContext(bot, config.telegram.allowedUserId);
+  container.setTelegramContext(bot, getActiveChatId());
 
   initializePromptQueueDispatch({ ...container, bot });
   initializePromptHandover({ ...container, bot }, dispatchNextQueuedPrompt);
@@ -122,7 +124,7 @@ export function createBot(
     const restored = await restoreAttachedCurrentSession({
       ...container,
       bot,
-      chatId: config.telegram.allowedUserId,
+      chatId: getActiveChatId(),
       forceFullRestore: true,
     });
     refreshModelViewsAfterLateCatalogSettle(container, reason);
@@ -161,7 +163,7 @@ export function createBot(
       logger.debug(`[Bot API] sendMessage to chat ${(payload as { chat_id?: number }).chat_id}`);
     }
 
-    const sentPayload = withBotLinkPreviewDefault(method, payload);
+    const sentPayload = withBotLinkPreviewDefault(method, applyActiveTopic(method, payload));
 
     try {
       const runCall = async () => {
@@ -212,6 +214,8 @@ export function createBot(
   });
 
   bot.use(authMiddleware);
+  // Every chat keeps its own project and session; switch before anything reads them.
+  bot.use(createChatScopeMiddleware(container));
   // Before everything that could forward text to the agent: provider API keys stop here.
   const aaoConfigMenu = createAaoConfigMenu(container);
   bot.use(aaoConfigMenu.textMiddleware);
@@ -273,7 +277,7 @@ export function restoreFollowedSessionOnPollingStart(
       restoreAttachedCurrentSession({
         ...container,
         bot,
-        chatId: config.telegram.allowedUserId,
+        chatId: getActiveChatId(),
         forceFullRestore: true,
       }),
   });

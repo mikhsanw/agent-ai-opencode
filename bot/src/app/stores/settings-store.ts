@@ -4,6 +4,7 @@ import type { ProjectInfo } from "../types/project.js";
 import type { SessionDirectoryCacheInfo, SessionInfo } from "../types/session.js";
 import { cloneScheduledTask, type ScheduledTask } from "../types/scheduled-task.js";
 import type {
+  ChatScope,
   PromptQueueMode,
   ResponseStreamingMode,
   ScheduledTaskSessionIgnoreInfo,
@@ -145,17 +146,101 @@ export function flushSettings(): Promise<void> {
 
 let currentSettings: Settings = {};
 
+function getChatScopes(): Record<string, ChatScope> {
+  return (currentSettings.chatScopes ??= {});
+}
+
+/**
+ * Key of a scope. A forum topic gets its own scope, so a group can host one
+ * application per topic; a plain chat keeps the bare chat id as its key.
+ */
+function getChatScopeKey(chatId: number, threadId: number | undefined): string {
+  return threadId === undefined ? String(chatId) : `${chatId}:${threadId}`;
+}
+
+/**
+ * Copies the active chat's project, session and pinned dashboard id into its
+ * scope, so switching to another chat cannot drop them.
+ */
+function syncActiveChatScope(): void {
+  const chatId = currentSettings.activeChatId;
+  if (chatId === undefined) {
+    return;
+  }
+
+  const scopes = getChatScopes();
+  const key = getChatScopeKey(chatId, currentSettings.activeThreadId);
+  const scope: ChatScope = { ...scopes[key] };
+
+  if (currentSettings.currentProject) {
+    scope.project = currentSettings.currentProject;
+  } else {
+    delete scope.project;
+  }
+
+  if (currentSettings.currentSession) {
+    scope.session = currentSettings.currentSession;
+  } else {
+    delete scope.session;
+  }
+
+  if (currentSettings.pinnedMessageId !== undefined) {
+    scope.pinnedMessageId = currentSettings.pinnedMessageId;
+  } else {
+    delete scope.pinnedMessageId;
+  }
+
+  scopes[key] = scope;
+}
+
+/** The chat whose project and session the rest of the code currently sees. */
+export function getActiveChatId(): number {
+  return currentSettings.activeChatId ?? config.telegram.allowedUserId;
+}
+
+/** The forum topic of the active scope, or undefined for a plain chat. */
+export function getActiveThreadId(): number | undefined {
+  return currentSettings.activeThreadId;
+}
+
+/**
+ * Makes another scope the active one: the previous scope's values are saved
+ * first, then the target scope's project, session and pinned id are loaded.
+ * A forum topic is its own scope, so every topic keeps a separate app.
+ * The caller is responsible for dropping runtime state (event subscription,
+ * aggregator) that still belongs to the previous project.
+ */
+export function activateChatScope(chatId: number, threadId?: number): void {
+  if (getActiveChatId() === chatId && getActiveThreadId() === threadId) {
+    return;
+  }
+
+  syncActiveChatScope();
+
+  currentSettings.activeChatId = chatId;
+  currentSettings.activeThreadId = threadId;
+  const scope = getChatScopes()[getChatScopeKey(chatId, threadId)] ?? {};
+
+  currentSettings.currentProject = scope.project;
+  currentSettings.currentSession = scope.session;
+  currentSettings.pinnedMessageId = scope.pinnedMessageId;
+
+  void writeSettingsFile(currentSettings);
+}
+
 export function getCurrentProject(): ProjectInfo | undefined {
   return currentSettings.currentProject;
 }
 
 export function setCurrentProject(projectInfo: ProjectInfo): void {
   currentSettings.currentProject = projectInfo;
+  syncActiveChatScope();
   void writeSettingsFile(currentSettings);
 }
 
 export function clearProject(): void {
   currentSettings.currentProject = undefined;
+  syncActiveChatScope();
   void writeSettingsFile(currentSettings);
 }
 
@@ -165,11 +250,13 @@ export function getCurrentSession(): SessionInfo | undefined {
 
 export function setCurrentSession(sessionInfo: SessionInfo): void {
   currentSettings.currentSession = sessionInfo;
+  syncActiveChatScope();
   void writeSettingsFile(currentSettings);
 }
 
 export function clearSession(): void {
   currentSettings.currentSession = undefined;
+  syncActiveChatScope();
   void writeSettingsFile(currentSettings);
 }
 
@@ -305,11 +392,13 @@ export function getPinnedMessageId(): number | undefined {
 
 export function setPinnedMessageId(messageId: number): void {
   currentSettings.pinnedMessageId = messageId;
+  syncActiveChatScope();
   void writeSettingsFile(currentSettings);
 }
 
 export function clearPinnedMessageId(): void {
   currentSettings.pinnedMessageId = undefined;
+  syncActiveChatScope();
   void writeSettingsFile(currentSettings);
 }
 
@@ -467,6 +556,19 @@ export async function loadSettings(): Promise<void> {
   currentSettings.scheduledTasks = cloneScheduledTasks(loadedSettings.scheduledTasks) ?? [];
   currentSettings.scheduledTaskSessionIgnores =
     cloneScheduledTaskSessionIgnores(loadedSettings.scheduledTaskSessionIgnores) ?? [];
+
+  // Settings written before per-chat scopes keep their project and session as the
+  // scope of the default chat, so a single-chat setup behaves as before.
+  currentSettings.activeChatId ??= config.telegram.allowedUserId;
+  const chatScopes = (currentSettings.chatScopes ??= {});
+  const activeChatKey = String(currentSettings.activeChatId);
+  if (!chatScopes[activeChatKey]) {
+    chatScopes[activeChatKey] = {
+      project: currentSettings.currentProject,
+      session: currentSettings.currentSession,
+      pinnedMessageId: currentSettings.pinnedMessageId,
+    };
+  }
 
   applyInitialSettingsPreset(config.bot.initialSettingsPreset);
 

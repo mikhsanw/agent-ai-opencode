@@ -88,6 +88,8 @@ export const tr: I18nDictionary = {
   "bot.session_created": "✅ Oturum oluşturuldu: {title}",
   "bot.session_busy":
     "⏳ Ajan zaten bir görev yürütüyor. Tamamlanmasını bekleyin veya geçerli çalışmayı kesmek için /abort kullanın.",
+  "chat_scope.busy":
+    "⏳ Başka bir sohbette ajan hâlâ çalışıyor. Bitmesini bekleyin (veya orada /abort gönderin) ve tekrar deneyin.",
   "bot.session_reset_project_mismatch":
     "⚠️ Etkin oturum seçili projeyle eşleşmediği için sıfırlandı. Birini seçmek için /sessions veya yeni oturum oluşturmak için /new kullanın.",
   "bot.prompt_send_error": "İstek OpenCode'a gönderilemedi.",

@@ -97,6 +97,8 @@ export const ko: I18nDictionary = {
   "bot.session_created": "✅ 세션이 생성되었습니다: {title}",
   "bot.session_busy":
     "⏳ 에이전트가 이미 작업을 실행 중입니다. 완료될 때까지 기다리거나 /abort로 현재 실행을 중단하세요.",
+  "chat_scope.busy":
+    "⏳ 다른 채팅에서 에이전트가 아직 실행 중입니다. 완료될 때까지 기다리거나 해당 채팅에서 /abort를 보낸 뒤 다시 시도하세요.",
   "bot.session_reset_project_mismatch":
     "⚠️ 활성 세션이 선택한 프로젝트와 일치하지 않아 초기화되었습니다. /sessions에서 세션을 선택하거나 /new로 새 세션을 만들어 주세요.",
   "bot.prompt_send_error": "OpenCode에 요청을 보내지 못했습니다.",

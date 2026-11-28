@@ -11,9 +11,8 @@ import { getStoredAgent, resolveProjectAgent } from "../../app/services/agent-se
 import { getStoredModel } from "../../app/services/model-selection-service.js";
 import { cancelInboxPrompt } from "../../app/services/prompt-inbox-service.js";
 import { getCurrentSession } from "../../app/services/session-service.js";
-import { getPromptQueueMode } from "../../app/stores/settings-store.js";
+import { getActiveChatId, getPromptQueueMode } from "../../app/stores/settings-store.js";
 import type { SessionInfo } from "../../app/types/session.js";
-import { config } from "../../config.js";
 import { t } from "../../i18n/index.js";
 import { opencodeClient, opencodeServerVersion } from "../../opencode/client.js";
 import { formatErrorDetails } from "../../utils/error-format.js";
@@ -333,7 +332,7 @@ async function notifyDeliveryFailure(sessionId: string): Promise<void> {
   }
 
   await deps.bot.api
-    .sendMessage(config.telegram.allowedUserId, t("bot.prompt_send_error"))
+    .sendMessage(getActiveChatId(), t("bot.prompt_send_error"))
     .catch((err) => {
       logger.error("[PromptHandover] Failed to report a handed-over prompt failure:", err);
     });

@@ -91,6 +91,8 @@ export const pt: I18nDictionary = {
   "bot.session_created": "✅ Sessão criada: {title}",
   "bot.session_busy":
     "⏳ O agente já está executando uma tarefa. Aguarde a conclusão ou use /abort para interromper a execução atual.",
+  "chat_scope.busy":
+    "⏳ Outra conversa ainda está executando o agente. Aguarde terminar (ou envie /abort lá) e tente novamente.",
   "bot.session_reset_project_mismatch":
     "⚠️ A sessão ativa não corresponde ao projeto selecionado, então ela foi redefinida. Use /sessions para escolher uma ou /new para criar uma nova sessão.",
   "bot.prompt_send_error": "Não foi possível enviar a solicitação ao OpenCode.",

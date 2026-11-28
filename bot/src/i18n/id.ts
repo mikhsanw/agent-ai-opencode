@@ -95,6 +95,8 @@ export const id: I18nDictionary = {
   "bot.session_created": "✅ Sesi dibuat: {title}",
   "bot.session_busy":
     "⏳ Agent sedang menjalankan tugas. Tunggu hingga selesai atau gunakan /abort untuk menghentikan tugas yang sedang berjalan.",
+  "chat_scope.busy":
+    "⏳ Chat lain masih menjalankan agen. Tunggu sampai selesai (atau kirim /abort di sana), lalu coba lagi.",
   "bot.session_reset_project_mismatch":
     "⚠️ Sesi aktif tidak cocok dengan proyek yang dipilih, jadi sesi direset. Gunakan /sessions untuk memilih atau /new untuk membuat sesi baru.",
   "bot.prompt_send_error": "Gagal mengirim prompt ke OpenCode.",

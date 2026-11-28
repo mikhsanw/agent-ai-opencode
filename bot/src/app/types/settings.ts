@@ -12,7 +12,23 @@ export interface ScheduledTaskSessionIgnoreInfo {
   createdAt: string;
 }
 
+/**
+ * What a single Telegram chat (private chat or group) keeps between messages:
+ * its project, its followed session and its pinned dashboard. The fields at the
+ * top of Settings mirror the active chat so the rest of the code keeps reading
+ * one place.
+ */
+export interface ChatScope {
+  project?: ProjectInfo | undefined;
+  session?: SessionInfo | undefined;
+  pinnedMessageId?: number | undefined;
+}
+
 export interface Settings {
+  activeChatId?: number | undefined;
+  /** Forum topic the active chat scope belongs to; absent for plain chats. */
+  activeThreadId?: number | undefined;
+  chatScopes?: Record<string, ChatScope> | undefined;
   currentProject?: ProjectInfo | undefined;
   currentSession?: SessionInfo | undefined;
   currentAgent?: string | undefined;

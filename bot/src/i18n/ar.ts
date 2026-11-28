@@ -91,6 +91,8 @@ export const ar: I18nDictionary = {
   "bot.session_created": "✅ تم إنشاء الجلسة: {title}",
   "bot.session_busy":
     "⏳ الوكيل مشغول بتنفيذ مهمة الآن. انتظر حتى ينتهي، أو استخدم /abort لإيقاف المهمة الحالية.",
+  "chat_scope.busy":
+    "⏳ لا تزال محادثة أخرى تشغّل الوكيل. انتظر انتهاءها (أو أرسل /abort هناك) ثم حاول مجددًا.",
   "bot.session_reset_project_mismatch":
     "⚠️ الجلسة النشطة مرتبطة بمشروع مختلف، لذلك تمت إعادة ضبطها. استخدم /sessions لاختيار جلسة أو /new لبدء جلسة جديدة.",
   "bot.prompt_send_error": "تعذر إرسال الطلب إلى OpenCode.",

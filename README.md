@@ -187,6 +187,28 @@ Lalu di Telegram:
 2. Kirim tugas, misalnya: *"Mulai sekarang ingat: saya memakai Laravel 11."*
 3. `/memory` harus menampilkan fakta itu.
 
+### 8b. Grup per aplikasi, atau topik per aplikasi (opsional)
+
+Satu bot bisa melayani beberapa grup Telegram **dan beberapa topik (forum topics) di dalam satu grup**, masing-masing dengan **proyek, sesi, dan dasbor pin sendiri**. Cocok bila satu VPS mengelola beberapa aplikasi (mis. grup KMIPN, grup web TI, grup LMS) atau satu grup dengan topik `KMIPN`, `Web TI`, `LMS`.
+
+1. Buat grup di Telegram, tambahkan bot ke grup.
+2. Di BotFather: `/setprivacy` → pilih bot → **Disable**, lalu keluarkan dan masukkan lagi bot ke grup. Tanpa ini bot hanya melihat `/command` dan balasan langsung, bukan obrolan biasa.
+3. Di grup (atau di topik yang diinginkan), pilih folder sekali dengan `/open` (atau `/projects`). Pilihan itu disimpan per grup/topik di `settings.json` (`chatScopes`), begitu juga sesi terakhirnya.
+
+Memakai topik:
+
+- Aktifkan **Topics** di pengaturan grup, lalu buat satu topik per aplikasi (mis. `KMIPN`, `Web TI`).
+- Setiap topik punya proyek, sesi, dan pesan pin sendiri; berpindah topik = berpindah konteks otomatis, tanpa `/projects` ulang.
+- Topik **General** dianggap sebagai scope grup itu sendiri (tanpa topik).
+- Semua pesan bot — termasuk dasbor pin dan notifikasi — dikirim ke topik yang sedang aktif.
+- Topik dibuat manual oleh Anda; bot tidak membuat atau menutup topik.
+
+Batasan yang perlu diketahui:
+
+- Bot tetap mengerjakan **satu run pada satu waktu**. Bila grup/topik lain mengirim pesan saat agen masih berjalan, pesan itu ditolak dengan pemberitahuan; tunggu selesai atau kirim `/abort` di scope yang sedang berjalan.
+- Hanya `TELEGRAM_ALLOWED_USER_ID` yang dilayani; anggota grup lain diabaikan.
+- Memori jangka panjang (`/memory`) masih **satu berkas bersama** untuk semua grup/topik, belum dipisah per aplikasi.
+
 ### 9. Hapus instalasi lama
 
 Lakukan setelah bot baru terbukti jalan. **Tidak bisa dibatalkan**: config bot lama berisi token yang sama, dan riwayat sesi OpenCode lama ikut terhapus.

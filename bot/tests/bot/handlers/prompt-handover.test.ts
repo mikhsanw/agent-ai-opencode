@@ -44,6 +44,7 @@ vi.mock("../../../src/app/services/session-service.js", () => ({
 
 vi.mock("../../../src/app/stores/settings-store.js", () => ({
   getPromptQueueMode: mocked.getPromptQueueModeMock,
+  getActiveChatId: () => 123456789,
 }));
 
 vi.mock("../../../src/bot/handlers/prompt.js", async (importOriginal) => ({
