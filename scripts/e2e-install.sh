@@ -128,7 +128,7 @@ log "Hasil instalasi"
 check "bot lama (systemd) dihentikan dan dinonaktifkan" '! systemctl is-active --quiet opencode-telegram-bot && [ "$(systemctl is-enabled opencode-telegram-bot)" = disabled ]'
 check "OpenCode lama (PM2) dihentikan" '/tools/pm2s | grep -qw opencode:stopped'
 check "freqtrade (PM2) TETAP jalan" '/tools/pm2s | grep -qw freqtrade:online && systemctl is-active --quiet pm2-root'
-check "proses OpenCode lepas dihentikan" '! pgrep -f "opencode serve --port 4097"'
+check "proses OpenCode lepas dihentikan" '! pgrep -f "[o]pencode serve --port 4097"'
 check "config bot lama tidak dihapus" 'test -f /root/.config/opencode-telegram-bot/.env'
 check "token dan user ID diimpor" "grep -qx 'TELEGRAM_BOT_TOKEN=$OLD_TOKEN' /etc/aao/bot.env && grep -qx 'TELEGRAM_ALLOWED_USER_ID=$USER_ID' /etc/aao/bot.env"
 check "OpenCode 2.4.1 lewat symlink rilis" '[ "$(readlink -f /opt/aao/opencode)" = /opt/aao/opencode-releases/2.4.1 ]'

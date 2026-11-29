@@ -113,8 +113,8 @@ wait_for() { # wait_for <seconds> <command...>
   until "$@" >/dev/null; do [ $SECONDS -lt $deadline ] || return 1; sleep 1; done
 }
 
-bot_live() { local p; p=$(health_port); [ -n "$p" ] && curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$p/health/live"; }
-bot_ready() { local p; p=$(health_port); [ -n "$p" ] && curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$p/health/ready"; }
+bot_live() { local p; p=$(health_port); [ -n "$p" ] && curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$p/health/live" 2>/dev/null; }
+bot_ready() { local p; p=$(health_port); [ -n "$p" ] && curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$p/health/ready" 2>/dev/null; }
 
 # Online copy of a SQLite database (safe while it is written; WAL included). Needs the bot's
 # better-sqlite3 from $SRC. The copy is a single file (journal_mode DELETE).
