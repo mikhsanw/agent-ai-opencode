@@ -30,8 +30,9 @@ db.backup(process.argv[3])
   .catch((err) => { console.error(err.message); process.exit(1); });
 ' "$SQLITE" "$SRC/aao/memory.db" "$dest/memory.db"
 
-# Remaining small files (settings.json, digest state, MCP token). Logs are left out.
-tar -C "$SRC" --exclude=./logs --exclude='./aao/memory.db*' --exclude=./aao/export -czf "$dest/bot-files.tar.gz" .
+# Remaining small files (settings.json, digest state, MCP token). Logs and the /recall index
+# (recall.db, a cache rebuilt from OpenCode's history) are left out.
+tar -C "$SRC" --exclude=./logs --exclude='./aao/memory.db*' --exclude='./aao/recall.db*' --exclude=./aao/export -czf "$dest/bot-files.tar.gz" .
 
 find "$ROOT" -mindepth 1 -maxdepth 1 -type d -mtime +"$KEEP_DAYS" -exec rm -rf {} +
 echo "backup: $dest"

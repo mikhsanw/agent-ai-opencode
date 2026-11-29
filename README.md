@@ -11,7 +11,7 @@ Agen coding [OpenCode V2](https://opencode.ai) yang dikendalikan lewat Telegram 
 | 1 | Paket memori + skill hasil belajar ([`packages/memory`](packages/memory)) | ✅ |
 | 2 | Integrasi bot Telegram ([`bot/`](bot), fork `grinev/opencode-telegram-bot` v0.26.5) | ✅ |
 | 4 | Installer satu perintah, `doctor`, update OpenCode teruji dengan rollback ([Instalasi](#instalasi-di-vps)) | ✅ (diuji di container systemd; VPS sungguhan = fase 5) |
-| 3 | Recall sesi lama (`/recall`) | ⏳ |
+| 3 | Recall sesi lama (`/recall`) | ✅ |
 | 5 | Uji lapangan di VPS | ⏳ |
 
 Rencana, keputusan, dan buktinya: [`docs/PRD.md`](docs/PRD.md).
@@ -24,6 +24,7 @@ Rencana, keputusan, dan buktinya: [`docs/PRD.md`](docs/PRD.md).
 | `/memory` | Daftar memori, hapus per entri (🗑), batalkan perubahan terakhir |
 | `/undo` | Batalkan perubahan memori terakhir |
 | `/skills_pending` | Skill yang diusulkan agen: 👁 lihat penuh, ✅ aktifkan, ❌ tolak (beserta penanda risiko) |
+| `/recall <kata>` | Cari di riwayat semua sesi (pesan Anda, jawaban agen, judul sesi), lintas proyek. Hasil: hingga 5 sesi dengan cuplikan; ketuk nomornya untuk melanjutkan sesi itu (bot pindah proyek bila perlu). Semua kata dicari dulu, lalu dilonggarkan ke salah satu kata. Rahasia dan `<private>` disamarkan di indeks |
 | `/settings` → **🛠 OpenCode** | 🔌 provider terhubung (hapus key dengan konfirmasi), ➕ tambah provider (OpenCode Zen, DeepSeek, OpenRouter, Anthropic, OpenAI, Google, Groq, atau cari 200+ provider lain) lalu kirim API key-nya, 🧠 ganti model, 🧩 skill hasil belajar (lihat, nonaktifkan, setujui), ℹ️ status (versi OpenCode, model, memori, skill) |
 | notifikasi | Muncul saat agen mengusulkan skill baru (tombolnya tetap bisa dipakai saat agen sibuk) |
 | digest harian | Ringkasan perubahan memori 24 jam terakhir (default jam 20.00 waktu server) |
@@ -270,6 +271,7 @@ Yang penting ada di `/var/lib/aao-bot`:
 | `aao/memory.db` | semua memori, skill, dan riwayat `/undo` | ya (wajib) |
 | `settings.json`, `aao/digest-state.json`, `aao/mcp-token`, `aao/opencode-memory.json` | proyek/sesi aktif, status digest, token MCP | ya |
 | `logs/` | log bot | tidak |
+| `aao/recall.db` | indeks `/recall` | tidak: cache, dibangun ulang otomatis dari riwayat OpenCode |
 | `/var/lib/aao-shared/MEMORY.md` | snapshot memori | tidak: dibuat ulang dari database setiap bot start |
 
 `memory.db` adalah SQLite mode WAL. **Jangan menyalinnya dengan `cp` saat bot jalan**, karena data terbaru masih di `memory.db-wal` dan salinannya bisa rusak. Skrip [`deploy/aao-backup.sh`](deploy/aao-backup.sh) memakai API backup SQLite. Bot tidak perlu dihentikan. Hasilnya diperiksa dengan `integrity_check`, dan backup lebih dari 14 hari dihapus.
@@ -363,12 +365,14 @@ Belum diuji: VPS sungguhan (container uji memakai cgroup v1; Ubuntu modern memak
 | `AAO_CAPTURE_ENABLED` | `true` | Auto-capture setelah setiap run |
 | `AAO_CAPTURE_DAILY_LIMIT` | `30` | Batas auto-capture per hari (biaya token) |
 | `AAO_DIGEST_HOUR` | `20` | Jam digest harian; `-1` mematikan |
+| `AAO_RECALL_ENABLED` | `true` | `/recall` dan indeks riwayat sesi (`<data>/recall.db`) |
+| `AAO_RECALL_SYNC_MINUTES` | `15` | Selang sinkronisasi penuh indeks recall; sesi yang baru selesai selalu diindeks seketika |
 
 ## Struktur
 
 ```
 docs/PRD.md                rencana & keputusan desain (dengan bukti)
-packages/memory/           memori, dedup, pemindai rahasia, skill, MCP HTTP, auto-capture
+packages/memory/           memori, dedup, pemindai rahasia, skill, MCP HTTP, auto-capture, indeks recall sesi
 bot/                       opencode-telegram-bot (subtree upstream) + bot/src/aao (integrasi)
 install.sh                 installer satu perintah (mengambil kode, lalu `aao install`)
 deploy/aao                 perintah aao: install, doctor, update (dengan rollback), backup
