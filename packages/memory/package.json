@@ -20,7 +20,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "e2e": "npm run build && node scripts/e2e.mjs"
+    "e2e": "npm run build && node scripts/e2e.mjs",
+    "bench:recall": "npm run build && node scripts/bench-recall.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",

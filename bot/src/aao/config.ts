@@ -16,6 +16,10 @@ export interface AaoConfig {
   digestHour: number | null;
   readinessTimeoutMs: number;
   readinessMarginMs: number;
+  /** /recall: FTS5 index of past sessions in `<dataDir>/recall.db` (a rebuildable cache). */
+  recallEnabled: boolean;
+  recallDbPath: string;
+  recallSyncIntervalMs: number;
 }
 
 function flag(value: string | undefined, fallback: boolean): boolean {
@@ -52,5 +56,8 @@ export function loadAaoConfig(env: NodeJS.ProcessEnv, appHome: string): AaoConfi
     readinessTimeoutMs: 10_000,
     // Measured on OpenCode 2.1.2: the Code Mode catalog needs <= 250 ms after tools/list (PRD K15).
     readinessMarginMs: integer(env.AAO_READINESS_MARGIN_MS, 1000, 0, 10_000),
+    recallEnabled: flag(env.AAO_RECALL_ENABLED, true),
+    recallDbPath: path.join(dataDir, "recall.db"),
+    recallSyncIntervalMs: integer(env.AAO_RECALL_SYNC_MINUTES, 15, 1, 1440) * 60_000,
   };
 }

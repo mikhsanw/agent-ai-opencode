@@ -5,6 +5,7 @@ const AAO_COMMANDS: { command: string; descriptionKey: AaoI18nKey }[] = [
   { command: "memory", descriptionKey: "cmd.memory" },
   { command: "undo", descriptionKey: "cmd.undo" },
   { command: "skills_pending", descriptionKey: "cmd.skills_pending" },
+  { command: "recall", descriptionKey: "cmd.recall" },
 ];
 
 export function getAaoCommandDefinitions(): { command: string; description: string }[] {

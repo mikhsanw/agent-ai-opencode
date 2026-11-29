@@ -10,6 +10,9 @@ import type { AppContainer } from "../app/bootstrap/app-container.js";
 import { fetchCurrentModel, startModelCatalogWarmup } from "../app/services/model-selection-service.js";
 import { showModelSelectionMenu } from "../bot/menus/model-selection-menu.js";
 import { buildSettingsMenuView } from "../bot/menus/settings-menu.js";
+import { replyWithInlineMenu } from "../bot/menus/inline-menu.js";
+import { isForegroundBusy } from "../app/services/run-control-service.js";
+import { buildRecallView, recallQuery } from "./recall.js";
 
 const MESSAGE_BUDGET = 3500;
 const SKILL_PREVIEW_CHARS = 1200;
@@ -219,11 +222,47 @@ export function createAaoConfigMenu(container: Pick<AppContainer, "interactionMa
   });
 }
 
+export type RecallDeps = Pick<AppContainer, "interactionManager" | "attachManager" | "foregroundSessionState">;
+
 /**
- * Registers /memory, /undo, /skills_pending and the aao: callbacks; wires notifications and the
- * digest. The config menu's text middleware is registered separately, right after auth.
+ * /recall <words>: searches past sessions. Result buttons reuse the upstream /recent menu, so a tap
+ * switches project and session the same way (and is refused while the agent is busy). While the
+ * agent is busy the results come without buttons, like /recent.
  */
-export function registerAaoTelegram(bot: Bot<Context>, chatId: number, configMenu: ConfigMenu): void {
+export async function handleRecall(ctx: Context, runtime: AaoRuntime, deps: RecallDeps): Promise<void> {
+  const recall = runtime.recall;
+  if (!recall) {
+    await ctx.reply(at("recall.disabled"));
+    return;
+  }
+  const query = recallQuery(ctx.message?.text);
+  if (!query) {
+    await ctx.reply(at("recall.usage", { sessions: recall.index.stats().sessions }));
+    return;
+  }
+  try {
+    const busy = isForegroundBusy(deps);
+    const view = buildRecallView(query, await recall.search(query), !busy);
+    if (!view.keyboard) {
+      await ctx.reply(view.text);
+      return;
+    }
+    await replyWithInlineMenu(
+      ctx,
+      { menuKind: "recent", text: view.text, keyboard: view.keyboard, metadata: { sessionIds: view.sessionIds, directories: view.directories } },
+      deps,
+    );
+  } catch (error) {
+    logger.error("[AAO] /recall failed", error);
+    await ctx.reply(at("recall.error"));
+  }
+}
+
+/**
+ * Registers /memory, /undo, /skills_pending, /recall and the aao: callbacks; wires notifications
+ * and the digest. The config menu's text middleware is registered separately, right after auth.
+ */
+export function registerAaoTelegram(bot: Bot<Context>, chatId: number, configMenu: ConfigMenu, deps: RecallDeps): void {
   const withRuntime = (handler: (ctx: Context, runtime: AaoRuntime) => Promise<void>) => async (ctx: Context) => {
     const runtime = getAaoRuntime();
     if (!runtime) {
@@ -257,6 +296,7 @@ export function registerAaoTelegram(bot: Bot<Context>, chatId: number, configMen
       for (const skill of pending) await sendView(ctx.api, chatId, buildSkillCard(skill, false));
     }),
   );
+  bot.command("recall", withRuntime((ctx, runtime) => handleRecall(ctx, runtime, deps)));
   bot.callbackQuery(/^aao:cfg:/, async (ctx) => {
     try {
       await configMenu.handleCallback(ctx);

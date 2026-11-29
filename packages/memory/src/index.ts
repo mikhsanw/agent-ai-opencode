@@ -23,3 +23,19 @@ export { buildMcpServer, createMcpHttpHandler, startMcpHttpServer, type McpHttpO
 export { findSecrets, type SecretFinding } from "./secrets.js";
 export { stripPrivate } from "./privacy.js";
 export { normalize, similarity } from "./text.js";
+export { redactSecrets } from "./secrets.js";
+export {
+  RecallIndex,
+  syncRecall,
+  syncRecallSession,
+  recallTerms,
+  makeSnippet,
+  cleanForRecall,
+  type RecallSession,
+  type RecallMessage,
+  type RecallHit,
+  type RecallSearchResult,
+  type RecallSource,
+  type RecallSyncResult,
+  type RecallSyncOptions,
+} from "./recall.js";

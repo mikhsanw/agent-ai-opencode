@@ -54,6 +54,23 @@ function highEntropyTokens(text: string): string[] {
   return out;
 }
 
+const SECRET_MARK = "[RAHASIA]";
+const PEM_BLOCK = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+
+/**
+ * Samarkan setiap bagian yang terlihat seperti rahasia, sisanya dibiarkan. Dipakai sebelum riwayat
+ * sesi diindeks untuk /recall: berbeda dari memori (yang menolak tulis utuh), riwayat tetap berguna
+ * tanpa bagian rahasianya. Pola sama dengan findSecrets; blok private key disamarkan seluruhnya.
+ */
+export function redactSecrets(text: string): string {
+  let out = text.replace(PEM_BLOCK, SECRET_MARK);
+  for (const { re } of PATTERNS) {
+    out = out.replace(new RegExp(re.source, re.flags.includes("g") ? re.flags : `${re.flags}g`), SECRET_MARK);
+  }
+  for (const token of highEntropyTokens(out)) out = out.split(token).join(SECRET_MARK);
+  return out;
+}
+
 export function findSecrets(text: string): SecretFinding[] {
   const findings: SecretFinding[] = [];
   for (const { kind, re } of PATTERNS) {

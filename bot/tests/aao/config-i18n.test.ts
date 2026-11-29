@@ -65,8 +65,8 @@ describe("aao/i18n and commands", () => {
   });
 
   it("registers the aao commands in the central command list", () => {
-    expect(getAaoCommandDefinitions().map((c) => c.command)).toEqual(["memory", "undo", "skills_pending"]);
-    for (const name of ["memory", "undo", "skills_pending"]) {
+    expect(getAaoCommandDefinitions().map((c) => c.command)).toEqual(["memory", "undo", "skills_pending", "recall"]);
+    for (const name of ["memory", "undo", "skills_pending", "recall"]) {
       expect(BUILT_IN_COMMAND_NAMES).toContain(name);
       expect(BOT_COMMANDS.map((c) => c.command)).toContain(name);
     }

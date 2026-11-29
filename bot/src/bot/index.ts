@@ -225,7 +225,7 @@ export function createBot(
   const guardDeps = { ...container, localCommandRegistry };
   bot.use((ctx, next) => interactionGuardMiddleware(ctx, next, guardDeps));
 
-  registerAaoTelegram(bot, config.telegram.allowedUserId, aaoConfigMenu);
+  registerAaoTelegram(bot, config.telegram.allowedUserId, aaoConfigMenu, container);
   registerCommandRouter(bot, { container, localCommandRegistry });
   registerCallbackRouter(bot, { container });
   registerMessageRouter(bot, { container });

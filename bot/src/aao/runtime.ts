@@ -18,6 +18,7 @@ import { loadAaoConfig, type AaoConfig } from "./config.js";
 import { setAaoIdleListener, setAaoPromptGate } from "./hooks.js";
 import { getOpencodeJson } from "./opencode-http.js";
 import { createReadinessGate, readLoadedDirectories } from "./readiness.js";
+import { createRecallController, type RecallController } from "./recall.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const MAX_TRACKED_EVENTS = 500;
@@ -45,6 +46,8 @@ export class AaoRuntime {
   private knownPending: Set<string>;
   private skillProposedListener: ((skill: Skill) => void) | null = null;
   private captureStatsSource: (() => CaptureStats) | null = null;
+  /** /recall index; null when AAO_RECALL_ENABLED=false or it failed to open. */
+  recall: RecallController | null = null;
   url: string | null = null;
 
   constructor(readonly config: AaoConfig) {
@@ -144,6 +147,8 @@ export class AaoRuntime {
   stop(): void {
     this.server?.close();
     this.server = null;
+    this.recall?.stop();
+    this.recall = null;
     this.service.close();
   }
 
@@ -237,6 +242,18 @@ export async function startAao(env: NodeJS.ProcessEnv = process.env): Promise<Aa
     }),
   );
 
+  const idleHandlers: Array<(sessionId: string, interrupted: boolean) => void> = [];
+  if (aaoConfig.recallEnabled) {
+    try {
+      const recall = createRecallController(aaoConfig.recallDbPath, getOpencodeJson);
+      recall.start(aaoConfig.recallSyncIntervalMs);
+      active.recall = recall;
+      idleHandlers.push((sessionId) => void recall.onIdle(sessionId));
+    } catch (error) {
+      logger.error("[AAO] Failed to open the recall index; /recall disabled", error);
+    }
+  }
+
   if (aaoConfig.captureEnabled && aaoConfig.captureDailyLimit > 0) {
     const client = createOpencodeGenerateClient({
       baseUrl: config.opencode.apiUrl,
@@ -249,10 +266,13 @@ export async function startAao(env: NodeJS.ProcessEnv = process.env): Promise<Aa
       cooldownMs: aaoConfig.captureCooldownMs,
       now: Date.now,
     });
-    setAaoIdleListener((sessionId, interrupted) => {
-      void scheduler.onIdle(sessionId, interrupted);
-    });
+    idleHandlers.push((sessionId, interrupted) => void scheduler.onIdle(sessionId, interrupted));
     active.setCaptureStatsSource(scheduler.takeStats);
+  }
+  if (idleHandlers.length > 0) {
+    setAaoIdleListener((sessionId, interrupted) => {
+      for (const handler of idleHandlers) handler(sessionId, interrupted);
+    });
   }
   return active;
 }

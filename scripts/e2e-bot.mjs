@@ -171,7 +171,7 @@ async function main() {
   let t = telegram.sendText("/memory");
   const commands = await telegram.waitFor((c) => c.method === "setMyCommands" && (c.params.commands ?? []).length > 0, { since: t, label: "setMyCommands" }).catch(() => null);
   const names = (commands?.params.commands ?? []).map((c) => `${c.command}=${c.description}`);
-  check("perintah aao terdaftar di Telegram (bahasa Indonesia)", ["memory=Memori jangka panjang", "undo=Batalkan perubahan memori terakhir", "skills_pending=Skill yang menunggu persetujuan"].every((n) => names.includes(n)), names.join(" | "));
+  check("perintah aao terdaftar di Telegram (bahasa Indonesia)", ["memory=Memori jangka panjang", "undo=Batalkan perubahan memori terakhir", "skills_pending=Skill yang menunggu persetujuan", "recall=Cari di sesi lama"].every((n) => names.includes(n)), names.join(" | "));
   check("/memory pada memori kosong", await telegram.waitFor((c) => sentText(c, /Memori masih kosong/), { since: t }).then(() => true, () => false));
 
   // 2. First prompt in a cold location: the gate must prevent "Unknown tool"
@@ -224,6 +224,28 @@ async function main() {
   check("restart OpenCode terdeteksi oleh gerbang (pid berubah)", /\[AAO\] OpenCode restart detected/.test(botLog), botLog.slice(-1500));
   check("prompt seketika setelah restart: memori tersimpan", savedAfterRestart, botLog.slice(-1500));
   check("prompt seketika setelah restart: tidak ada 'Unknown tool'", !unknownAfterRestart);
+
+  // 6b. /recall (before /settings: an open inline menu blocks every command): past sessions are indexed and searchable; a result button opens the session.
+  const recallMarkup = (call) => JSON.stringify(call?.params.reply_markup ?? "");
+  const GH_TOKEN = "ghp_" + "Z9".repeat(18);
+  const before = mockRequests().length;
+  telegram.sendText(`Catatan pipeline zebra: token CI ${GH_TOKEN} untuk deploy`);
+  await waitUntil(() => mockRequests().length > before, 30_000);
+  await sleep(4000); // let the run go idle so the idle hook indexes it
+  t = telegram.sendText("/recall laravel flutter");
+  const recallMsg = await telegram.waitFor((c) => sentText(c, /sesi untuk «laravel flutter»/), { since: t, timeoutMs: 30_000, label: "/recall" }).catch(() => null);
+  check("/recall menemukan sesi lama dengan cuplikan", /«laravel»/i.test(recallMsg?.params.text ?? "") && /«flutter»/i.test(recallMsg?.params.text ?? ""), recallMsg?.params.text ?? botLog.slice(-1200));
+  check("hasil /recall punya tombol buka sesi (menu /recent)", recallMarkup(recallMsg).includes("recent:0"), recallMarkup(recallMsg));
+  t = telegram.pressButton("recent:0", recallMsg?.result?.message_id);
+  check("tombol hasil /recall membuka sesi itu", await telegram.waitFor((c) => sentText(c, /Sesi dipilih/), { since: t, timeoutMs: 20_000 }).then(() => true, () => false), botLog.slice(-1200));
+  t = telegram.sendText("/recall zebra");
+  const redacted = await telegram.waitFor((c) => sentText(c, /«zebra»/), { since: t, timeoutMs: 30_000, label: "/recall zebra" }).catch(() => null);
+  check("token di riwayat disamarkan di hasil /recall", /\[RAHASIA\]/.test(redacted?.params.text ?? "") && !(redacted?.params.text ?? "").includes(GH_TOKEN), redacted?.params.text);
+  // Results are an inline menu (like /recent): other commands wait until it is used or cancelled.
+  t = telegram.pressButton("inline:cancel:recent", redacted?.result?.message_id);
+  await telegram.waitFor((c) => c.method === "answerCallbackQuery" || c.method === "deleteMessage", { since: t, timeoutMs: 10_000 }).catch(() => null);
+  const recallFiles = readdirSync(join(botHome, "aao")).filter((name) => name.startsWith("recall.db")).map((name) => join(botHome, "aao", name));
+  check("token tidak tersimpan di file indeks recall", recallFiles.length > 0 && recallFiles.every((file) => !readFileSync(file).includes(GH_TOKEN)), recallFiles.join(", "));
 
   // 7. /settings → OpenCode: add a provider key, pick its model, remove the key, skills, leak checks
   const KEY = `sk-e2e${randomBytes(16).toString("hex")}`;
