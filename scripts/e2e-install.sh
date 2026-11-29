@@ -19,12 +19,14 @@ FAIL=0
 log() { printf '\n== %s\n' "$*"; }
 check() { # check <label> <shell run inside the container>
   if docker exec "$C" bash -c "$2" >"$WORK/last.out" 2>&1; then PASS=$((PASS + 1)); printf '  LULUS  %s\n' "$1"
-  else FAIL=$((FAIL + 1)); printf '  GAGAL  %s\n' "$1"; sed 's/^/         /' "$WORK/last.out" | tail -n 15; fi
+  else FAIL=$((FAIL + 1)); printf '  GAGAL  %s\n' "$1"; show_failure; fi
 }
+# doctor's failed checks (✗ + hint) first, then the last lines of the output.
+show_failure() { { grep -A1 '✗' "$WORK/last.out"; tail -n 12 "$WORK/last.out"; } | sed 's/^/         /'; }
 run() { docker exec "$C" bash -c "$1"; }
 hcheck() { # hcheck <label> <shell run on the host>
   if bash -c "$2" >"$WORK/last.out" 2>&1; then PASS=$((PASS + 1)); printf '  LULUS  %s\n' "$1"
-  else FAIL=$((FAIL + 1)); printf '  GAGAL  %s\n' "$1"; sed 's/^/         /' "$WORK/last.out" | tail -n 15; fi
+  else FAIL=$((FAIL + 1)); printf '  GAGAL  %s\n' "$1"; show_failure; fi
 }
 tg() { curl -fsS "http://127.0.0.1:$CTL_PORT/$1"; }
 

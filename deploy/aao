@@ -733,6 +733,7 @@ cmd_update_opencode() { # cmd_update_opencode [--auto] [spec]
   systemctl start aao-agent.service
   if oc_stable "$old_ver" 5; then
     systemctl restart aao-bot.service
+    wait_for 60 bot_ready || warn "bot belum tersambung ke OpenCode $old_ver; lihat: aao doctor"
     rm -rf "$new_rel"
     telegram_notify "⚠️ OpenCode $new_ver gagal setelah dijalankan; dikembalikan ke $old_ver."
     die "OpenCode $new_ver gagal setelah dijalankan; dikembalikan ke $old_ver (journalctl -u aao-agent)"
