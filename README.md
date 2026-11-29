@@ -10,7 +10,7 @@ Agen coding [OpenCode V2](https://opencode.ai) yang dikendalikan lewat Telegram 
 |---|---|---|
 | 1 | Paket memori + skill hasil belajar ([`packages/memory`](packages/memory)) | ✅ |
 | 2 | Integrasi bot Telegram ([`bot/`](bot), fork `grinev/opencode-telegram-bot` v0.26.5) | ✅ |
-| 4 | Installer satu perintah, `doctor`, update otomatis teruji | ⏳ berikutnya (sementara: [instalasi manual](#instalasi-di-vps) di bawah) |
+| 4 | Installer satu perintah, `doctor`, update OpenCode teruji dengan rollback ([Instalasi](#instalasi-di-vps)) | ✅ (diuji di container systemd; VPS sungguhan = fase 5) |
 | 3 | Recall sesi lama (`/recall`) | ⏳ |
 | 5 | Uji lapangan di VPS | ⏳ |
 
@@ -340,7 +340,14 @@ Diuji di Ubuntu 24.04 dengan user dan izin file sungguhan, lewat langkah 3–6 d
 - Sintaks kedua unit systemd lolos `systemd-analyze verify`.
 - Menu `/settings` → 🛠 OpenCode (e2e bot dengan OpenCode 2.2.6): key DeepSeek ditambahkan dan pesannya dihapus, model DeepSeek muncul di pemilih model dan bisa dipilih, key dihapus lagi, skill dinonaktifkan; key tidak ditemukan di log bot level debug, permintaan ke model, `MEMORY.md`, file bot, maupun pesan keluar bot.
 
-Belum diuji: efek sandbox systemd yang sebenarnya (`ProtectHome`, `MemoryMax`, dan seterusnya; lingkungan uji tidak menjalankan systemd sebagai PID 1), Telegram asli, dan model Zen sungguhan. Itu bagian fase 5 di VPS Anda.
+Installer dan `aao` diuji dengan [`scripts/e2e-install.sh`](scripts/e2e-install.sh): container Ubuntu 24.04 dengan **systemd sebagai PID 1**, OpenCode 2.4.1 → 2.4.2 sungguhan, Telegram tiruan, dan "VPS bersama" palsu (bot lama sebagai service systemd, OpenCode lama sebagai aplikasi PM2, proses OpenCode lepas, freqtrade di PM2 dengan rahasia di `/home`). Hasil: 44/44 lulus.
+- Instalasi lewat `cat install.sh | bash`: ketiga instalasi lama terdeteksi dengan pengelola yang benar dan dihentikan, **freqtrade tetap jalan**, token/user ID diimpor, `doctor` lulus, bot menjawab `/status`.
+- Sandbox, diuji dari dalam namespace service agen sebagai `aao-agent`: tidak bisa membaca rahasia freqtrade, token bot, atau database memori; tidak bisa mengubah `MEMORY.md`, config, atau kode; tidak melihat proses freqtrade; tidak bisa `sudo`; proses rakus RAM di cgroup agen dibunuh pada batas 800 MB dan freqtrade selamat.
+- `aao update opencode`: update sungguhan 2.4.1 → 2.4.2; versi yang gagal start ditolak tanpa perubahan; versi yang crash ±10 detik setelah start di-rollback otomatis (binary + database OpenCode, database utuh); notifikasi Telegram di ketiga kasus.
+- `doctor` mendeteksi agen mati, token MCP tidak cocok, password berbeda, bot lama hidup lagi, dan izin file salah.
+- Instalasi ulang tidak mengubah rahasia dan mengambil alih instalasi manual; `aao update bot` memperbarui, dan build yang rusak di-rollback dengan bot tetap jalan.
+
+Belum diuji: VPS sungguhan (container uji memakai cgroup v1; Ubuntu modern memakai cgroup v2), Ubuntu 22.04, pemasangan Node.js lewat NodeSource (tidak bisa dijangkau dari lingkungan uji; Node sudah disiapkan), bot lama yang berjalan sebagai service systemd **user**, Telegram asli, dan model Zen sungguhan. Itu bagian fase 5 di VPS Anda.
 
 ---
 
