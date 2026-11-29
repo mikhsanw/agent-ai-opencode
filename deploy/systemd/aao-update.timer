@@ -1,0 +1,10 @@
+[Unit]
+Description=agent-ai-opencode: daily OpenCode update
+
+[Timer]
+OnCalendar=*-*-* 04:40
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+# Daily backup of the bot's data (memory database, settings); see deploy/aao-backup.sh.
+[Unit]
+Description=agent-ai-opencode: backup of /var/lib/aao-bot
+Documentation=https://github.com/mikhsanw/agent-ai-opencode
+
+[Service]
+Type=oneshot
+ExecStart=/opt/aao/src/deploy/aao-backup.sh
+Nice=10
+IOSchedulingClass=idle

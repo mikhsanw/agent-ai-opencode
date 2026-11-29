@@ -36,7 +36,32 @@ Semua perintah bawaan bot upstream tetap ada: `/open`, `/new`, `/sessions`, `/ab
 
 ## Instalasi di VPS
 
-Panduan manual untuk Ubuntu 22.04/24.04, sampai installer satu perintah selesai (fase 4). Semua perintah dijalankan sebagai user dengan `sudo`.
+Ubuntu 22.04/24.04, sebagai user dengan `sudo`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/mikhsanw/agent-ai-opencode/main/install.sh | sudo bash
+```
+
+Yang dilakukan installer:
+1. Memeriksa sistem (systemd, RAM, disk) dan memasang Node.js 22, git, dan openssl bila belum ada.
+2. **Mencari instalasi lama** (`grinev/opencode-telegram-bot` dan OpenCode lama, yang dijalankan lewat PM2, service systemd, atau proses biasa). Bila ketemu, installer menampilkan daftarnya dan meminta konfirmasi. Setelah itu token dan user ID Telegram dari config bot lama dipakai ulang, dan prosesnya **dihentikan, tidak dihapus**. Untuk PM2, hanya aplikasi bot/OpenCode lama yang dihentikan, sedangkan aplikasi PM2 lain (mis. freqtrade) tetap jalan.
+3. Membuat user `aao-agent`/`aao-bot` dan folder, memasang OpenCode V2 dan bot, serta membuat config dengan password dan token MCP acak.
+4. Menanyakan token bot dan user ID Telegram bila tidak ada config lama.
+5. Menjalankan service, timer backup harian, dan timer update OpenCode harian, lalu menjalankan `aao doctor`.
+
+Aman dijalankan ulang (mis. untuk memperbaiki instalasi): rahasia yang sudah ada tidak diubah. Instalasi manual lama (langkah di bawah) otomatis diambil alih. Variabel opsional: `AAO_YES=1` menjawab "ya" untuk konfirmasi, `TELEGRAM_BOT_TOKEN`/`TELEGRAM_ALLOWED_USER_ID` melewati pertanyaan, `AAO_OPENCODE_SPEC` memasang versi OpenCode tertentu (mis. `@opencode/cli@2.4.2`), dan `AAO_REF` memilih branch.
+
+### Perintah `aao`
+
+| Perintah | Fungsi |
+|---|---|
+| `sudo aao doctor` | Memeriksa semuanya: Node.js, user dan izin file, config (password dan token MCP cocok), service, API OpenCode, MCP memori, koneksi bot, token Telegram, bot lama yang masih jalan, **sandbox agen** (diuji dari dalam namespace agen: rahasia, `/home`, proses lain tidak terlihat), batas RAM, backup, dan update. Tiap masalah disertai saran perbaikan; exit 1 bila ada yang rusak |
+| `sudo aao update opencode` | Memasang OpenCode terbaru di samping versi aktif, mengujinya di port cadangan (config asli, data kosong), mem-backup database OpenCode, berpindah versi, lalu memeriksa versi baru tetap sehat 15 detik. Bila gagal, versi lama **dan databasenya** dikembalikan. Juga berjalan otomatis setiap hari (`aao-update.timer`), dengan notifikasi Telegram saat versi berubah atau rollback |
+| `sudo aao update bot` | `git pull` kode ini, build, restart bot; bila build atau start gagal, kembali ke commit sebelumnya |
+| `sudo aao backup` | Backup data bot (lihat [Backup dan restore](#backup-dan-restore)) |
+| `sudo aao install` | Sama dengan installer, tanpa mengambil kode baru |
+
+Update otomatis OpenCode bisa dimatikan dengan `sudo systemctl disable --now aao-update.timer`. Setiap rilis OpenCode memakan ±1,1 GB; yang disimpan hanya versi aktif dan satu versi sebelumnya (untuk rollback).
 
 ### Gambaran
 
@@ -56,7 +81,11 @@ Telegram ──► aao-bot (user aao-bot)                 OpenCode V2 (user aao-
 | `/var/lib/aao-bot` | database memori, log bot | aao-bot (0700) |
 | `/var/lib/aao-shared` | `MEMORY.md` (dibaca agen, tidak bisa diubahnya) | aao-bot, grup aao-agent |
 
-Tidak ada port yang dibuka ke internet; semuanya di `127.0.0.1`.
+Tidak ada port yang dibuka ke internet; semuanya di `127.0.0.1`. `/opt/aao/opencode` adalah symlink ke rilis aktif di `/opt/aao/opencode-releases/<versi>`.
+
+### Instalasi manual
+
+Langkah yang sama dengan yang dijalankan installer, bila ingin memasang dengan tangan atau memahami isinya.
 
 ### 1. Prasyarat
 
@@ -225,23 +254,12 @@ rm -rf ~/.local/share/opencode                     # riwayat sesi OpenCode lama
 
 ### Update
 
-OpenCode (versi terbaru):
-
 ```bash
-sudo npm install --prefix /opt/aao/opencode --no-audit --no-fund @opencode/cli@latest
-sudo systemctl restart aao-agent
+sudo aao update opencode     # diuji dulu, rollback otomatis bila gagal (juga berjalan otomatis setiap hari)
+sudo aao update bot          # git pull + build + restart, kembali ke commit sebelumnya bila gagal
 ```
 
-Bot dan memori:
-
-```bash
-cd /opt/aao/src && sudo git pull
-sudo npm ci --ignore-scripts --no-audit --no-fund && sudo npm run build
-sudo npm prune --omit=dev --ignore-scripts --no-audit --no-fund
-sudo systemctl restart aao-bot
-```
-
-Update otomatis OpenCode yang diuji dulu sebelum dipakai (dan kembali ke versi lama jika gagal) direncanakan di fase 4. Sampai itu jadi, update dilakukan dengan perintah di atas.
+Instalasi manual lama tanpa perintah `aao`: jalankan installer satu perintah sekali (lihat atas); instalasi manual otomatis diambil alih tanpa mengubah rahasia.
 
 ### Backup dan restore
 
@@ -257,13 +275,13 @@ Yang penting ada di `/var/lib/aao-bot`:
 `memory.db` adalah SQLite mode WAL. **Jangan menyalinnya dengan `cp` saat bot jalan**, karena data terbaru masih di `memory.db-wal` dan salinannya bisa rusak. Skrip [`deploy/aao-backup.sh`](deploy/aao-backup.sh) memakai API backup SQLite. Bot tidak perlu dihentikan. Hasilnya diperiksa dengan `integrity_check`, dan backup lebih dari 14 hari dihapus.
 
 ```bash
-sudo /opt/aao/src/deploy/aao-backup.sh          # → /var/backups/aao/<tanggal-jam>/{memory.db,bot-files.tar.gz}
+sudo aao backup          # → /var/backups/aao/<tanggal-jam>/{memory.db,bot-files.tar.gz}
 ```
 
-Backup harian otomatis (jam 03.17), lognya ada di `journalctl -t aao-backup`:
+Installer memasang backup harian otomatis jam 03.17 (`aao-backup.timer`; log: `journalctl -u aao-backup`). Pada instalasi manual tanpa installer, aktifkan dengan:
 
 ```bash
-echo '17 3 * * * root /opt/aao/src/deploy/aao-backup.sh 2>&1 | logger -t aao-backup' | sudo tee /etc/cron.d/aao-backup
+sudo cp /opt/aao/src/deploy/systemd/aao-backup.* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now aao-backup.timer
 ```
 
 Backup di disk VPS yang sama tidak menolong jika VPS-nya hilang. Salin rutin ke mesin lain, misalnya dari laptop Anda:
@@ -301,6 +319,8 @@ sudo userdel -r aao-bot; sudo userdel -r aao-agent   # -r ikut menghapus memori 
 ```
 
 ### Jika ada masalah
+
+Mulai dari `sudo aao doctor`: hampir semua gejala di bawah terdeteksi di sana, lengkap dengan saran perbaikannya.
 
 | Gejala | Periksa |
 |---|---|
@@ -343,9 +363,12 @@ Belum diuji: efek sandbox systemd yang sebenarnya (`ProtectHome`, `MemoryMax`, d
 docs/PRD.md                rencana & keputusan desain (dengan bukti)
 packages/memory/           memori, dedup, pemindai rahasia, skill, MCP HTTP, auto-capture
 bot/                       opencode-telegram-bot (subtree upstream) + bot/src/aao (integrasi)
-deploy/                    unit systemd, template config, dan skrip backup untuk instalasi di VPS
+install.sh                 installer satu perintah (mengambil kode, lalu `aao install`)
+deploy/aao                 perintah aao: install, doctor, update (dengan rollback), backup
+deploy/                    unit systemd (service + timer), template config, skrip backup
 scripts/e2e-bot.mjs        e2e: bot + OpenCode V2 + model tiruan + Telegram tiruan
 scripts/fake-telegram.mjs  server Bot API tiruan untuk e2e
+scripts/e2e-install.sh     e2e installer di container Ubuntu 24.04 dengan systemd (Docker)
 ```
 
 ## Pengembangan

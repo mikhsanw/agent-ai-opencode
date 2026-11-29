@@ -1,0 +1,791 @@
+#!/usr/bin/env bash
+# aao: install, check, update and back up agent-ai-opencode on a VPS (Ubuntu 22.04/24.04).
+#   aao install                 set up or repair everything (idempotent; keeps existing secrets)
+#   aao doctor                  check the installation; exit 1 if something is broken
+#   aao update opencode [spec]  install a new OpenCode V2, test it, switch, roll back on failure
+#   aao update bot              pull this repo, rebuild, restart the bot, roll back on failure
+#   aao backup                  back up the bot's data (memory database, settings)
+# User-facing output is Indonesian, like the bot (BOT_LOCALE=id) and the README.
+set -euo pipefail
+
+SRC=/opt/aao/src
+OC_LINK=/opt/aao/opencode
+OC_RELEASES=/opt/aao/opencode-releases
+ETC=/etc/aao
+BOT_ENV=$ETC/bot.env
+AGENT_ENV=$ETC/agent.env
+OC_CONFIG_HOME=$ETC/opencode
+OC_JSON=$OC_CONFIG_HOME/opencode/opencode.json
+BOT_HOME=/var/lib/aao-bot
+AGENT_HOME=/var/lib/aao-agent
+OC_DB=$AGENT_HOME/data/opencode/opencode.db
+SHARED=/var/lib/aao-shared
+WORKSPACE=/srv/workspace
+BACKUPS=/var/backups/aao
+OC_PORT=49374
+OC_URL=http://127.0.0.1:$OC_PORT
+SMOKE_PORT=49391
+UNITS="aao-agent.service aao-bot.service aao-backup.service aao-backup.timer aao-update.service aao-update.timer"
+NODE_MIN=22.14.0
+PLACEHOLDER_RE='^(|GANTI_.*|SAMA_DENGAN_.*)$'
+
+# ---------- output ----------
+if [ -t 1 ]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B=; G=; Y=; R=; N=; fi
+step() { printf '\n%s==> %s%s\n' "$B" "$*" "$N"; }
+info() { printf '    %s\n' "$*"; }
+warn() { printf '    %s!%s %s\n' "$Y" "$N" "$*" >&2; }
+die() { printf '%sGAGAL:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
+
+have_tty() { [ -r /dev/tty ] && { true </dev/tty; } 2>/dev/null; }
+
+# Yes/no question on the terminal (works under `curl | bash`). AAO_YES=1 answers yes.
+ask_yes() {
+  if [ "${AAO_YES:-}" = 1 ]; then info "$1 [y/N] y (AAO_YES=1)"; return 0; fi
+  have_tty || die "butuh jawaban di terminal: $1 (atau jalankan ulang dengan AAO_YES=1)"
+  local answer
+  read -r -p "    $1 [y/N] " answer </dev/tty
+  [[ $answer =~ ^[YyJj] ]]
+}
+
+ask_value() { # ask_value <prompt> <secret 0|1>
+  have_tty || die "butuh input di terminal: $1"
+  local value
+  if [ "$2" = 1 ]; then read -r -s -p "    $1: " value </dev/tty; echo >/dev/tty; else read -r -p "    $1: " value </dev/tty; fi
+  printf '%s' "$value"
+}
+
+mask() { local v=$1; [ ${#v} -gt 12 ] && printf '%s…%s' "${v:0:6}" "${v: -4}" || printf '***'; }
+
+# ---------- env files ----------
+env_get() { # env_get <file> <key>: value of the last KEY= line, quotes stripped
+  [ -r "$1" ] || return 0
+  sed -n "s/^$2=//p" "$1" | tail -n1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+}
+
+env_set() { # env_set <file> <key> <value>: replace or append (values here never contain '|')
+  if grep -q "^$2=" "$1"; then sed -i "s|^$2=.*|$2=$3|" "$1"; else printf '%s=%s\n' "$2" "$3" >>"$1"; fi
+}
+
+is_placeholder() { [[ $1 =~ $PLACEHOLDER_RE ]]; }
+valid_token() { [[ $1 =~ ^[0-9]{5,}:[A-Za-z0-9_-]{30,}$ ]]; }
+valid_user_id() { [[ $1 =~ ^-?[0-9]{3,}$ ]]; }
+
+oc_password() { env_get "$AGENT_ENV" OPENCODE_SERVER_PASSWORD; }
+mcp_port() { local p; p=$(env_get "$BOT_ENV" AAO_MCP_PORT); printf '%s' "${p:-18090}"; }
+health_port() { env_get "$BOT_ENV" BOT_HEALTH_PORT; }
+
+# curl with the URL read from stdin, so tokens never appear in the process list.
+curl_secret_url() { # curl_secret_url <url> [curl args...]
+  local url=$1; shift
+  printf 'url = "%s"\n' "$url" | curl -fsS --max-time 15 -K - "$@"
+}
+
+# ---------- small checks ----------
+version_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -n1)" = "$2" ]; }
+
+node_ok() {
+  local node
+  node=$(command -v node 2>/dev/null) || return 1
+  case "$(readlink -f "$node")" in /home/*|/root/*) return 1 ;; esac
+  version_ge "$(node -p process.versions.node)" "$NODE_MIN"
+}
+
+oc_bin() { printf '%s' "$1/node_modules/.bin/opencode"; }
+
+oc_version_of() { # oc_version_of <release dir>: prints 2.x.y or fails
+  local out
+  out=$("$(oc_bin "$1")" --version 2>/dev/null | head -n1) || return 1
+  [[ $out =~ ([0-9]+\.[0-9]+\.[0-9]+[^[:space:]]*) ]] || return 1
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+oc_current_release() { readlink -f "$OC_LINK" 2>/dev/null || true; }
+
+# GET /api/info with the OpenCode password; prints "<version> <pid>" or fails.
+oc_info() { # oc_info [url]
+  local body
+  body=$(curl -fsS --max-time 5 -u "opencode:$(oc_password)" "${1:-$OC_URL}/api/info" 2>/dev/null) || return 1
+  printf '%s %s' "$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$body")" "$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' <<<"$body")"
+}
+
+wait_for() { # wait_for <seconds> <command...>
+  local deadline=$((SECONDS + $1)); shift
+  until "$@" >/dev/null; do [ $SECONDS -lt $deadline ] || return 1; sleep 1; done
+}
+
+bot_live() { local p; p=$(health_port); [ -n "$p" ] && curl -fsS --max-time 5 -o /dev/null "http://127.0.0.1:$p/health/live"; }
+bot_ready() { local p; p=$(health_port); [ -n "$p" ] && curl -fsS --max-time 10 -o /dev/null "http://127.0.0.1:$p/health/ready"; }
+
+# Online copy of a SQLite database (safe while it is written; WAL included). Needs the bot's
+# better-sqlite3 from $SRC. The copy is a single file (journal_mode DELETE).
+sqlite_backup() { # sqlite_backup <src.db> <dest.db>
+  node -e '
+const Database = require(process.argv[1]);
+const db = new Database(process.argv[2], { readonly: true, fileMustExist: true });
+db.backup(process.argv[3]).then(() => {
+  db.close();
+  const copy = new Database(process.argv[3]);
+  copy.pragma("journal_mode = DELETE");
+  const check = copy.pragma("integrity_check", { simple: true });
+  copy.close();
+  if (check !== "ok") throw new Error(`integrity_check: ${check}`);
+}).catch((err) => { console.error(err.message); process.exit(1); });
+' "$SRC/node_modules/better-sqlite3" "$1" "$2"
+}
+
+telegram_notify() { # telegram_notify <text>: best effort, never fails the caller
+  local token chat root
+  token=$(env_get "$BOT_ENV" TELEGRAM_BOT_TOKEN); chat=$(env_get "$BOT_ENV" TELEGRAM_ALLOWED_USER_ID)
+  root=$(env_get "$BOT_ENV" TELEGRAM_API_ROOT); root=${root:-https://api.telegram.org}
+  valid_token "$token" && valid_user_id "$chat" || return 0
+  curl_secret_url "${root%/}/bot$token/sendMessage" -o /dev/null --data-urlencode "chat_id=$chat" --data-urlencode "text=$1" 2>/dev/null ||
+    warn "notifikasi Telegram tidak terkirim"
+}
+
+# ---------- previous installation (grinev/opencode-telegram-bot, old OpenCode) ----------
+OLD_CONFIGS=()
+old_configs() {
+  OLD_CONFIGS=()
+  local f
+  for f in /root/.config/opencode-telegram-bot/.env /home/*/.config/opencode-telegram-bot/.env; do
+    [ -f "$f" ] && OLD_CONFIGS+=("$f")
+  done
+  return 0
+}
+
+# PM2 owner and home of the God Daemon above <pid>, if any: prints "<user> <pm2 home>".
+pm2_parent() {
+  local pid=$1 cmd
+  while [ "$pid" -gt 1 ]; do
+    # Field 4 of /proc/<pid>/stat, counted after the ")" that ends the (possibly spaced) name.
+    pid=$(sed 's/.*) //' "/proc/$pid/stat" 2>/dev/null | cut -d' ' -f2) || return 1
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] || return 1
+    cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || return 1
+    if [[ $cmd =~ PM2\ v.*God\ Daemon\ \((.*)\) ]]; then
+      printf '%s %s' "$(stat -c %U "/proc/$pid")" "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+pm2_cli() { # pm2_cli <user> <pm2 home> <args...>
+  local user=$1 home=$2 bin; shift 2
+  bin=$(command -v pm2 2>/dev/null || ls /usr/lib/node_modules/pm2/bin/pm2 /usr/local/lib/node_modules/pm2/bin/pm2 2>/dev/null | head -n1) ||
+    return 1
+  [ -n "$bin" ] || return 1
+  runuser -u "$user" -- env HOME="$(dirname "$home")" PM2_HOME="$home" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" "$bin" "$@"
+}
+
+pm2_name_of() { # pm2_name_of <user> <pm2 home> <pid>
+  pm2_cli "$1" "$2" jlist 2>/dev/null | node -e '
+let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  const app = JSON.parse(s.slice(s.indexOf("["))).find((a) => String(a.pid) === process.argv[1]);
+  if (app) console.log(app.name);
+});' "$3"
+}
+
+# One line per old process: "<kind>|<manager>|<target>|<user>|<pid>|<cmd>".
+#   kind: bot | opencode; manager: pm2 | system | user | process
+#   target: pm2 "<user>:<home>:<name>", unit name, "<uid>:<unit>" for user units, or the pid.
+old_processes() {
+  local d pid cmd kind user cg mgr target pm2 seen=" "
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}
+    [ "$pid" = $$ ] || [ "$pid" = "$BASHPID" ] && continue
+    cmd=$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null) || continue
+    [ -n "$cmd" ] || continue
+    case "$cmd" in *"/opt/aao/"* | *"aao doctor"* | *"aao install"* | *"/deploy/aao"*) continue ;; esac
+    if [[ $cmd == *opencode-telegram* ]]; then kind=bot
+    elif [[ $cmd =~ (^|/)opencode(2|-ai)?(\.exe)?[[:space:]].*(serve|service) ]]; then kind=opencode
+    else continue; fi
+    user=$(stat -c %U "$d" 2>/dev/null) || continue
+    case "$user" in aao-agent | aao-bot) continue ;; esac
+    cg=$(grep -m1 -E '^(0::|[0-9]+:name=systemd:)' "$d/cgroup" 2>/dev/null | cut -d: -f3-)
+    if pm2=$(pm2_parent "$pid"); then
+      mgr=pm2; target="${pm2% *}:${pm2#* }:$(pm2_name_of "${pm2% *}" "${pm2#* }" "$pid")"
+    elif [[ $cg =~ /user@([0-9]+)\.service/.*/([^/]+\.service)$ ]]; then
+      mgr=user; target="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+    elif [[ $cg =~ ^/system\.slice/([^/]+\.service)$ ]]; then
+      mgr=system; target=${BASH_REMATCH[1]}
+    else
+      mgr=process; target=$pid
+    fi
+    # Children of an already listed service or PM2 app are stopped with it.
+    [[ $seen == *" $mgr|$target "* ]] && continue
+    seen+="$mgr|$target "
+    printf '%s|%s|%s|%s|%s|%s\n' "$kind" "$mgr" "$target" "$user" "$pid" "${cmd:0:90}"
+  done
+}
+
+describe_old() { # describe_old <line from old_processes>
+  local kind mgr target user pid cmd label
+  IFS='|' read -r kind mgr target user pid cmd <<<"$1"
+  [ "$kind" = bot ] && label="bot lama" || label="OpenCode lama"
+  case "$mgr" in
+    pm2) printf '%s: aplikasi PM2 "%s" (user %s, pid %s)' "$label" "${target##*:}" "$user" "$pid" ;;
+    system) printf '%s: service systemd %s (pid %s)' "$label" "$target" "$pid" ;;
+    user) printf '%s: service systemd user %s (user %s, pid %s)' "$label" "${target#*:}" "$user" "$pid" ;;
+    process) printf '%s: proses %s milik %s (%s)' "$label" "$pid" "$user" "$cmd" ;;
+  esac
+}
+
+stop_old() { # stop_old <line from old_processes>
+  local kind mgr target user pid cmd puser phome name
+  IFS='|' read -r kind mgr target user pid cmd <<<"$1"
+  case "$mgr" in
+    pm2)
+      IFS=: read -r puser phome name <<<"$target"
+      [ -n "$name" ] || die "nama aplikasi PM2 untuk pid $pid tidak ditemukan; hentikan manual: pm2 ls, lalu pm2 stop <nama> && pm2 save"
+      pm2_cli "$puser" "$phome" stop "$name" >/dev/null && pm2_cli "$puser" "$phome" save >/dev/null ||
+        die "pm2 stop $name gagal"
+      ;;
+    system) systemctl disable --now "$target" >/dev/null 2>&1 || die "systemctl disable --now $target gagal" ;;
+    user)
+      systemctl --user -M "$(id -nu "${target%%:*}")@" disable --now "${target#*:}" >/dev/null 2>&1 ||
+        die "gagal menghentikan service user ${target#*:}; jalankan sebagai user itu: systemctl --user disable --now ${target#*:}"
+      ;;
+    process)
+      kill -TERM "$pid" 2>/dev/null || true
+      wait_for 10 bash -c "! kill -0 $pid 2>/dev/null" || kill -KILL "$pid" 2>/dev/null || true
+      ;;
+  esac
+  info "dihentikan: $(describe_old "$1")"
+}
+
+# Imported token and user ID (filled by handle_old_install).
+IMPORTED_TOKEN=
+IMPORTED_USER=
+
+handle_old_install() {
+  step "Mencari instalasi lama"
+  old_configs
+  local procs f token user
+  procs=$(old_processes)
+  for f in "${OLD_CONFIGS[@]}"; do
+    token=$(env_get "$f" TELEGRAM_BOT_TOKEN); user=$(env_get "$f" TELEGRAM_ALLOWED_USER_ID)
+    if valid_token "$token" && valid_user_id "$user"; then IMPORTED_TOKEN=$token; IMPORTED_USER=$user; break; fi
+  done
+  if [ -z "$procs" ] && [ -z "$IMPORTED_TOKEN" ]; then info "tidak ada"; return 0; fi
+
+  info "Ditemukan:"
+  [ -n "$IMPORTED_TOKEN" ] && info "  - config bot lama $f (token $(mask "$IMPORTED_TOKEN"), user ID $IMPORTED_USER)"
+  local line
+  while IFS= read -r line; do [ -n "$line" ] && info "  - $(describe_old "$line")"; done <<<"$procs"
+  info "Bot lama dan bot baru tidak boleh jalan bersamaan dengan token yang sama."
+  info "Yang dilakukan: token/user ID dipakai ulang, proses di atas dihentikan (tidak dihapus)."
+  if ! ask_yes "Lanjutkan?"; then
+    die "dibatalkan. Hentikan bot lama sendiri (lihat README langkah 2), lalu jalankan ulang."
+  fi
+  while IFS= read -r line; do [ -n "$line" ] && stop_old "$line"; done <<<"$procs"
+  return 0
+}
+
+# ---------- install steps ----------
+preflight() {
+  step "Memeriksa sistem"
+  [ "$(id -u)" = 0 ] || die "jalankan sebagai root (sudo)"
+  [ "$(cat /proc/1/comm 2>/dev/null)" = systemd ] || die "systemd harus berjalan sebagai PID 1"
+  . /etc/os-release 2>/dev/null || true
+  case "${ID:-}-${VERSION_ID:-}" in
+    ubuntu-22.04 | ubuntu-24.04) info "${PRETTY_NAME}" ;;
+    *) warn "diuji di Ubuntu 22.04/24.04; sistem ini: ${PRETTY_NAME:-tidak diketahui}" ;;
+  esac
+  local avail_mb free_mb
+  avail_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+  [ "$avail_mb" -ge 400 ] || warn "RAM tersedia ${avail_mb} MB; OpenCode + bot butuh ±300–450 MB"
+  mkdir -p /opt/aao
+  free_mb=$(df -Pm /opt/aao | awk 'NR==2 {print $4}')
+  [ "$free_mb" -ge 3000 ] || warn "ruang disk di /opt tinggal ${free_mb} MB; satu rilis OpenCode ±1,1 GB (dua disimpan untuk rollback)"
+
+  local missing=() p
+  for p in git curl openssl; do command -v "$p" >/dev/null || missing+=("$p"); done
+  if [ ${#missing[@]} -gt 0 ]; then
+    info "memasang: ${missing[*]}"
+    apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" ca-certificates >/dev/null
+  fi
+  if ! node_ok; then
+    info "memasang Node.js 22 untuk seluruh sistem (NodeSource)"
+    curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nodejs >/dev/null
+    hash -r
+    node_ok || die "Node.js >= $NODE_MIN di /usr/bin atau /usr/local/bin tidak tersedia"
+  fi
+  info "Node.js $(node -v) ($(command -v node))"
+}
+
+setup_users() {
+  step "User dan folder"
+  local u
+  for u in aao-agent aao-bot; do
+    id "$u" >/dev/null 2>&1 || useradd --system --home-dir "/var/lib/$u" --create-home --shell /usr/sbin/nologin "$u"
+  done
+  install -d -o aao-agent -g aao-agent -m 0700 "$AGENT_HOME"
+  install -d -o aao-bot -g aao-bot -m 0700 "$BOT_HOME"
+  usermod -aG aao-agent aao-bot
+  install -d -o aao-agent -g aao-agent -m 2770 "$WORKSPACE"
+  install -d -o aao-bot -g aao-agent -m 2750 "$SHARED"
+  install -d -m 0755 "$ETC" /opt/aao
+  install -d -o root -g aao-agent -m 0750 "$OC_CONFIG_HOME" "$OC_CONFIG_HOME/opencode"
+  install -d -m 0700 "$BACKUPS"
+  info "aao-agent, aao-bot, $WORKSPACE"
+}
+
+# Installs <spec> into a new release directory; prints that directory.
+install_oc_release() { # install_oc_release <npm spec>
+  local staging ver dest
+  install -d -m 0755 "$OC_RELEASES"
+  staging=$(mktemp -d "$OC_RELEASES/.staging.XXXXXX")
+  chmod 0755 "$staging"
+  if ! npm install --prefix "$staging" --no-audit --no-fund --loglevel=error "$1" >&2; then
+    rm -rf "$staging"; return 1
+  fi
+  if ! ver=$(oc_version_of "$staging"); then rm -rf "$staging"; warn "binary OpenCode dari $1 tidak bisa dijalankan"; return 1; fi
+  if [ "${ver%%.*}" != 2 ]; then rm -rf "$staging"; warn "$1 adalah OpenCode $ver, bukan V2"; return 1; fi
+  dest=$OC_RELEASES/$ver
+  if [ -e "$dest" ]; then rm -rf "$staging"; else mv "$staging" "$dest"; fi
+  printf '%s' "$dest"
+}
+
+switch_oc() { ln -sfn "$1" "$OC_LINK.new" && mv -Tf "$OC_LINK.new" "$OC_LINK"; }
+
+setup_opencode() {
+  step "OpenCode V2"
+  if [ -d "$OC_LINK" ] && [ ! -L "$OC_LINK" ]; then
+    # Manual install (README) used a plain directory; turn it into a release + symlink.
+    local ver
+    ver=$(oc_version_of "$OC_LINK") || die "$OC_LINK ada tapi OpenCode di dalamnya tidak bisa dijalankan"
+    install -d -m 0755 "$OC_RELEASES"
+    [ -e "$OC_RELEASES/${ver:?}" ] && rm -rf "${OC_RELEASES:?}/${ver:?}"
+    mv "$OC_LINK" "$OC_RELEASES/$ver" && switch_oc "$OC_RELEASES/$ver"
+    info "instalasi manual dipindah ke $OC_RELEASES/$ver"
+  fi
+  if [ -L "$OC_LINK" ] && oc_version_of "$OC_LINK" >/dev/null; then
+    info "sudah terpasang: $(oc_version_of "$OC_LINK") (update: aao update opencode)"
+    return 0
+  fi
+  local spec=${AAO_OPENCODE_SPEC:-@opencode/cli@latest} rel
+  info "memasang $spec (±1,1 GB)"
+  rel=$(install_oc_release "$spec") || die "gagal memasang $spec"
+  switch_oc "$rel"
+  info "terpasang: $(oc_version_of "$OC_LINK")"
+}
+
+build_bot() {
+  ( cd "$SRC" &&
+    npm ci --ignore-scripts --no-audit --no-fund --loglevel=error &&
+    npm run build --silent &&
+    npm prune --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error ) >&2
+}
+
+setup_bot() {
+  step "Bot dan memori ($(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo '?'))"
+  [ -f "$SRC/package.json" ] || die "kode tidak ada di $SRC (pakai install.sh)"
+  build_bot || die "build bot gagal"
+  ln -sfn "$SRC/deploy/aao" /usr/local/bin/aao
+  info "terpasang; perintah: aao"
+}
+
+setup_config() {
+  step "Konfigurasi"
+  local created=0
+  if [ ! -f "$AGENT_ENV" ] || [ ! -f "$BOT_ENV" ] || [ ! -f "$OC_JSON" ]; then
+    local pw token
+    pw=$(oc_password); is_placeholder "$pw" && pw=$(openssl rand -hex 24)
+    token=$(env_get "$BOT_ENV" AAO_MCP_TOKEN); is_placeholder "$token" && token=$(openssl rand -hex 32)
+    if [ ! -f "$AGENT_ENV" ]; then install -m 0600 "$SRC/deploy/agent.env.example" "$AGENT_ENV"; fi
+    if [ ! -f "$BOT_ENV" ]; then install -m 0600 "$SRC/deploy/bot.env.example" "$BOT_ENV"; fi
+    if [ ! -f "$OC_JSON" ]; then install -o root -g aao-agent -m 0640 "$SRC/deploy/opencode.json.example" "$OC_JSON"; fi
+    is_placeholder "$(oc_password)" && env_set "$AGENT_ENV" OPENCODE_SERVER_PASSWORD "$pw"
+    is_placeholder "$(env_get "$BOT_ENV" OPENCODE_SERVER_PASSWORD)" && env_set "$BOT_ENV" OPENCODE_SERVER_PASSWORD "$(oc_password)"
+    is_placeholder "$(env_get "$BOT_ENV" AAO_MCP_TOKEN)" && env_set "$BOT_ENV" AAO_MCP_TOKEN "$token"
+    sed -i "s/SAMA_DENGAN_AAO_MCP_TOKEN/$(env_get "$BOT_ENV" AAO_MCP_TOKEN)/" "$OC_JSON"
+    created=1
+  fi
+  chmod 0600 "$AGENT_ENV" "$BOT_ENV"; chown root:root "$AGENT_ENV" "$BOT_ENV"
+  chown root:aao-agent "$OC_JSON"; chmod 0640 "$OC_JSON"
+  [ -n "$(health_port)" ] || env_set "$BOT_ENV" BOT_HEALTH_PORT 3100
+  [ -n "${TELEGRAM_API_ROOT:-}" ] && env_set "$BOT_ENV" TELEGRAM_API_ROOT "$TELEGRAM_API_ROOT"
+
+  local token user
+  token=$(env_get "$BOT_ENV" TELEGRAM_BOT_TOKEN); user=$(env_get "$BOT_ENV" TELEGRAM_ALLOWED_USER_ID)
+  if is_placeholder "$token"; then
+    token=${TELEGRAM_BOT_TOKEN:-$IMPORTED_TOKEN}
+    [ -n "$token" ] || token=$(ask_value "Token bot Telegram (dari @BotFather)" 1)
+    valid_token "$token" || die "format token tidak valid (contoh: 123456789:AA...)"
+    env_set "$BOT_ENV" TELEGRAM_BOT_TOKEN "$token"
+  fi
+  if is_placeholder "$user"; then
+    user=${TELEGRAM_ALLOWED_USER_ID:-$IMPORTED_USER}
+    [ -n "$user" ] || user=$(ask_value "User ID Telegram Anda (dari @userinfobot)" 0)
+    valid_user_id "$user" || die "user ID harus angka"
+    env_set "$BOT_ENV" TELEGRAM_ALLOWED_USER_ID "$user"
+  fi
+  [ "$created" = 1 ] && info "dibuat: $AGENT_ENV, $BOT_ENV, $OC_JSON (password & token MCP acak)" ||
+    info "config lama dipakai (rahasia tidak diubah)"
+}
+
+install_units() { # copies changed units; prints nothing
+  local u changed=0
+  for u in $UNITS; do
+    if ! cmp -s "$SRC/deploy/systemd/$u" "/etc/systemd/system/$u"; then
+      install -m 0644 "$SRC/deploy/systemd/$u" "/etc/systemd/system/$u"; changed=1
+    fi
+  done
+  [ "$changed" = 0 ] || systemctl daemon-reload
+}
+
+start_services() {
+  step "Menjalankan service"
+  install_units
+  systemctl enable aao-agent.service aao-bot.service aao-backup.timer aao-update.timer >/dev/null 2>&1 ||
+    die "systemctl enable gagal" 
+  systemctl restart aao-agent.service
+  wait_for 90 oc_info >/dev/null || die "OpenCode tidak menjawab di $OC_URL; lihat: journalctl -u aao-agent -n 50"
+  info "OpenCode $(oc_info | cut -d' ' -f1) jalan"
+  systemctl restart aao-bot.service
+  systemctl start aao-backup.timer aao-update.timer
+  wait_for 60 bot_live || die "bot tidak jalan; lihat: journalctl -u aao-bot -n 50"
+  wait_for 60 bot_ready || warn "bot jalan tapi belum tersambung ke OpenCode; lihat: aao doctor"
+  info "bot jalan"
+}
+
+cmd_install() {
+  preflight
+  handle_old_install
+  setup_users
+  setup_opencode
+  setup_bot
+  setup_config
+  start_services
+  step "Pemeriksaan akhir"
+  cmd_doctor || true
+  cat <<EOF
+
+${B}Selesai.${N} Langkah berikutnya:
+  1. Masukkan proyek ke $WORKSPACE, misalnya:
+       sudo -u aao-agent git clone https://github.com/<anda>/<repo>.git $WORKSPACE/<repo>
+  2. Di Telegram: /open → pilih folder → kirim tugas. /memory menampilkan memori.
+  3. Periksa kapan saja: sudo aao doctor
+  Backup harian (03.17) dan update OpenCode harian (04.40, diuji dulu, rollback bila gagal) sudah aktif.
+EOF
+  [ ${#OLD_CONFIGS[@]} -gt 0 ] && cat <<EOF
+  Bot lama hanya dihentikan, belum dihapus. Setelah bot baru terbukti jalan, hapus dengan perintah
+  di README "9. Hapus instalasi lama".
+EOF
+  return 0
+}
+
+# ---------- doctor ----------
+FAILS=0
+WARNS=0
+ok() { printf '  %s✓%s %s\n' "$G" "$N" "$1"; }
+bad() { FAILS=$((FAILS + 1)); printf '  %s✗%s %s\n' "$R" "$N" "$1"; [ -z "${2:-}" ] || printf '      → %s\n' "$2"; }
+meh() { WARNS=$((WARNS + 1)); printf '  %s!%s %s\n' "$Y" "$N" "$1"; [ -z "${2:-}" ] || printf '      → %s\n' "$2"; }
+
+check_perm() { # check_perm <path> <owner:group> <mode>
+  local actual
+  actual=$(stat -c '%U:%G %a' "$1" 2>/dev/null) || { bad "$1 tidak ada" "sudo aao install"; return; }
+  if [ "$actual" = "$2 $3" ]; then ok "$1 ($actual)"; else bad "$1: $actual, seharusnya $2 $3" "sudo aao install"; fi
+}
+
+# Runs <script> as aao-agent inside the running agent service's mount namespace, so it sees
+# exactly the files the agent sees (ProtectHome, InaccessiblePaths, read-only paths, /proc).
+as_agent() { # as_agent <pid> <shell script>
+  nsenter -t "$1" -m -- setpriv --reuid=aao-agent --regid=aao-agent --init-groups /bin/sh -c "$2" 2>/dev/null
+}
+
+check_sandbox() {
+  local pid=$1 path
+  for path in "$BOT_ENV" "$AGENT_ENV" "$BOT_HOME/aao/memory.db"; do
+    # InaccessiblePaths leaves an unreadable placeholder, so test reading, not existence.
+    if as_agent "$pid" "cat '$path' >/dev/null 2>&1"; then bad "agen bisa membaca $path" "periksa InaccessiblePaths di aao-agent.service"
+    else ok "agen tidak bisa membaca $path"; fi
+  done
+  if as_agent "$pid" 'ls -A /home /root 2>/dev/null | grep -q .'; then bad "agen bisa melihat isi /home atau /root" "ProtectHome=yes di aao-agent.service"
+  else ok "agen tidak bisa melihat /home dan /root"; fi
+  for path in "$SHARED/MEMORY.md" "$OC_JSON" "$SRC/deploy/aao" /usr/local/bin; do
+    if as_agent "$pid" "test -w '$path'"; then bad "agen bisa menulis $path" "ProtectSystem/ReadOnlyPaths di aao-agent.service"
+    else ok "agen tidak bisa mengubah $path"; fi
+  done
+  if as_agent "$pid" "test -w '$WORKSPACE'"; then ok "agen bisa menulis $WORKSPACE"; else bad "agen tidak bisa menulis $WORKSPACE" "sudo aao install"; fi
+  local bot_pid
+  bot_pid=$(systemctl show -p MainPID --value aao-bot.service)
+  if [ "$bot_pid" -gt 0 ] && as_agent "$pid" "test -r /proc/$bot_pid/environ || test -e /proc/$bot_pid/cmdline"; then
+    bad "agen bisa melihat proses bot (/proc)" "ProtectProc=invisible di aao-agent.service"
+  else ok "proses bot tidak terlihat oleh agen"; fi
+  local nnp
+  nnp=$(systemctl show -p NoNewPrivileges --value aao-agent.service)
+  [ "$nnp" = yes ] && ok "NoNewPrivileges aktif (tidak bisa sudo/setuid)" || bad "NoNewPrivileges tidak aktif" "sudo aao install"
+}
+
+check_memory_limit() {
+  local max cg limit
+  max=$(systemctl show -p MemoryMax --value aao-agent.service)
+  cg=$(systemctl show -p ControlGroup --value aao-agent.service)
+  if [ -r "/sys/fs/cgroup$cg/memory.max" ]; then limit=$(cat "/sys/fs/cgroup$cg/memory.max")
+  elif [ -r "/sys/fs/cgroup/memory$cg/memory.limit_in_bytes" ]; then limit=$(cat "/sys/fs/cgroup/memory$cg/memory.limit_in_bytes")
+  fi
+  if [ "$max" = infinity ] || [ -z "$max" ]; then bad "MemoryMax agen tidak diset" "sudo aao install"
+  elif [ -n "${limit:-}" ] && [ "$limit" != max ] && [ "$limit" -lt 9000000000000000000 ]; then
+    ok "batas RAM agen aktif: $((limit / 1048576)) MB (OOM terjadi di dalam agen, bukan freqtrade)"
+  else meh "MemoryMax=$((max / 1048576)) MB diset tapi tidak terbaca di cgroup" "kernel tanpa memory controller?"; fi
+}
+
+cmd_doctor() {
+  [ "$(id -u)" = 0 ] || die "jalankan sebagai root: sudo aao doctor"
+  FAILS=0; WARNS=0
+
+  printf '%sSistem%s\n' "$B" "$N"
+  if node_ok; then ok "Node.js $(node -v) ($(command -v node))"; else bad "Node.js >= $NODE_MIN tidak ada di /usr/bin atau /usr/local/bin" "sudo aao install"; fi
+  local avail free_opt
+  avail=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
+  [ "$avail" -ge 200 ] && ok "RAM tersedia $avail MB" || meh "RAM tersedia tinggal $avail MB"
+  free_opt=$(df -Pm /opt | awk 'NR==2 {print $4}')
+  [ "$free_opt" -ge 1500 ] && ok "disk /opt bebas $free_opt MB" || meh "disk /opt tinggal $free_opt MB; update OpenCode butuh ±1,1 GB" "hapus rilis lama di $OC_RELEASES"
+
+  printf '%sUser dan izin%s\n' "$B" "$N"
+  local u
+  for u in aao-agent aao-bot; do id "$u" >/dev/null 2>&1 && ok "user $u ada" || bad "user $u tidak ada" "sudo aao install"; done
+  id -nG aao-bot 2>/dev/null | grep -qw aao-agent && ok "aao-bot anggota grup aao-agent" || bad "aao-bot bukan anggota grup aao-agent" "sudo aao install"
+  check_perm "$BOT_ENV" root:root 600
+  check_perm "$AGENT_ENV" root:root 600
+  check_perm "$OC_JSON" root:aao-agent 640
+  check_perm "$BOT_HOME" aao-bot:aao-bot 700
+  check_perm "$SHARED" aao-bot:aao-agent 2750
+  check_perm "$WORKSPACE" aao-agent:aao-agent 2770
+
+  printf '%sKonfigurasi%s\n' "$B" "$N"
+  local token user pw_agent pw_bot mcpt
+  token=$(env_get "$BOT_ENV" TELEGRAM_BOT_TOKEN); user=$(env_get "$BOT_ENV" TELEGRAM_ALLOWED_USER_ID)
+  valid_token "$token" && ok "token bot terisi ($(mask "$token"))" || bad "TELEGRAM_BOT_TOKEN kosong atau salah format" "sudo nano $BOT_ENV"
+  valid_user_id "$user" && ok "user ID Telegram: $user" || bad "TELEGRAM_ALLOWED_USER_ID kosong atau bukan angka" "sudo nano $BOT_ENV"
+  pw_agent=$(oc_password); pw_bot=$(env_get "$BOT_ENV" OPENCODE_SERVER_PASSWORD)
+  if is_placeholder "$pw_agent"; then bad "OPENCODE_SERVER_PASSWORD di $AGENT_ENV kosong" "sudo aao install"
+  elif [ "$pw_agent" = "$pw_bot" ]; then ok "password OpenCode sama di agent.env dan bot.env"
+  else bad "password OpenCode di agent.env dan bot.env berbeda" "samakan OPENCODE_SERVER_PASSWORD, lalu restart aao-agent dan aao-bot"; fi
+  mcpt=$(env_get "$BOT_ENV" AAO_MCP_TOKEN)
+  if [ ${#mcpt} -ge 16 ] && grep -q "Bearer $mcpt\"" "$OC_JSON" 2>/dev/null; then ok "token MCP sama di bot.env dan opencode.json"
+  else bad "AAO_MCP_TOKEN di bot.env tidak cocok dengan opencode.json (memori tidak tersambung)" "samakan token, lalu restart aao-agent"; fi
+  [ -n "$(health_port)" ] && ok "health endpoint bot: 127.0.0.1:$(health_port)" || meh "BOT_HEALTH_PORT tidak diset; doctor tidak bisa memeriksa bot" "sudo aao install"
+
+  printf '%sService%s\n' "$B" "$N"
+  local unit
+  for unit in $UNITS; do
+    if ! cmp -s "$SRC/deploy/systemd/$unit" "/etc/systemd/system/$unit"; then bad "$unit tidak sama dengan versi di repo" "sudo aao install"; fi
+  done
+  for unit in aao-agent.service aao-bot.service aao-backup.timer aao-update.timer; do
+    if systemctl is-active --quiet "$unit"; then ok "$unit aktif"; else bad "$unit tidak aktif" "journalctl -u ${unit%.timer} -n 50"; fi
+  done
+  local restarts
+  restarts=$(systemctl show -p NRestarts --value aao-bot.service 2>/dev/null || echo 0)
+  [ "${restarts:-0}" -le 3 ] || meh "aao-bot sudah restart $restarts kali" "journalctl -u aao-bot -n 100"
+  local olds line
+  olds=$(old_processes)
+  if [ -z "$olds" ]; then ok "tidak ada bot/OpenCode lama yang jalan"
+  else while IFS= read -r line; do bad "masih jalan: $(describe_old "$line")" "bisa berebut pesan Telegram; hentikan (README langkah 2)"; done <<<"$olds"; fi
+
+  printf '%sOpenCode dan memori%s\n' "$B" "$N"
+  local ver info code
+  if ver=$(oc_version_of "$OC_LINK"); then ok "OpenCode $ver ($(oc_current_release))"; else bad "OpenCode tidak terpasang di $OC_LINK" "sudo aao install"; fi
+  if info=$(oc_info); then ok "API OpenCode menjawab dengan password (versi ${info% *})"
+  else bad "API OpenCode tidak menjawab di $OC_URL" "journalctl -u aao-agent -n 50"; fi
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "http://127.0.0.1:$(mcp_port)/mcp" \
+    -H "Authorization: Bearer $mcpt" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"aao-doctor","version":"1"}}}' || true)
+  [ "$code" = 200 ] && ok "MCP memori menjawab di 127.0.0.1:$(mcp_port)" || bad "MCP memori tidak menjawab (HTTP $code)" "journalctl -u aao-bot | grep AAO"
+  [ -s "$SHARED/MEMORY.md" ] && ok "snapshot $SHARED/MEMORY.md ada" || bad "$SHARED/MEMORY.md belum ada" "journalctl -u aao-bot | grep AAO"
+  if [ -n "$(health_port)" ]; then
+    bot_ready && ok "bot tersambung ke OpenCode (/health/ready)" || bad "bot belum tersambung ke OpenCode" "journalctl -u aao-bot -n 50"
+  fi
+  if valid_token "$token"; then
+    local root body
+    root=$(env_get "$BOT_ENV" TELEGRAM_API_ROOT); root=${root:-https://api.telegram.org}
+    if body=$(curl_secret_url "${root%/}/bot$token/getMe" 2>&1); then
+      ok "token diterima Telegram (@$(sed -n 's/.*"username":"\([^"]*\)".*/\1/p' <<<"$body"))"
+    elif [[ $body == *401* ]]; then bad "Telegram menolak token (401)" "periksa TELEGRAM_BOT_TOKEN di $BOT_ENV"
+    else meh "Telegram tidak bisa dihubungi dari VPS" "jaringan/proxy (TELEGRAM_PROXY_URL)"; fi
+  fi
+  local errors
+  errors=$(journalctl -u aao-bot --since -1h -p err -q --no-pager 2>/dev/null | wc -l)
+  [ "$errors" -eq 0 ] && ok "tidak ada error di log bot 1 jam terakhir" || meh "$errors baris error di log bot 1 jam terakhir" "journalctl -u aao-bot --since -1h -p err"
+
+  printf '%sSandbox agen%s\n' "$B" "$N"
+  local agent_pid
+  agent_pid=$(systemctl show -p MainPID --value aao-agent.service)
+  if [ "${agent_pid:-0}" -gt 0 ]; then check_sandbox "$agent_pid"; else bad "aao-agent tidak jalan; sandbox tidak bisa diperiksa"; fi
+  check_memory_limit
+
+  printf '%sBackup dan update%s\n' "$B" "$N"
+  local newest age
+  newest=$(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n1 | cut -d' ' -f2)
+  if [ -z "$newest" ]; then meh "belum ada backup di $BACKUPS" "sudo aao backup"
+  else
+    age=$(( ($(date +%s) - $(stat -c %Y "$newest")) / 86400 ))
+    [ "$age" -le 2 ] && ok "backup terakhir: $(basename "$newest")" || meh "backup terakhir $age hari lalu" "systemctl status aao-backup.timer"
+  fi
+  local result
+  result=$(systemctl show -p Result --value aao-update.service 2>/dev/null)
+  case "$(systemctl show -p ExecMainStartTimestamp --value aao-update.service 2>/dev/null)" in
+    "" | n/a) ok "update otomatis terjadwal: $(systemctl show -p NextElapseUSecRealtime --value aao-update.timer 2>/dev/null || echo '?')" ;;
+    *) [ "$result" = success ] && ok "update otomatis terakhir berhasil" || meh "update otomatis terakhir: $result" "journalctl -u aao-update -n 50" ;;
+  esac
+
+  printf '\n'
+  if [ "$FAILS" -gt 0 ]; then printf '%s%d masalah%s, %d peringatan.\n' "$R" "$FAILS" "$N" "$WARNS"; return 1; fi
+  printf '%sSemua pemeriksaan lulus%s (%d peringatan).\n' "$G" "$N" "$WARNS"
+}
+
+# ---------- update ----------
+with_lock() { exec 9>/run/aao.lock; flock -n 9 || die "aao lain sedang berjalan"; }
+
+# Healthy now and still the same process after <settle> seconds.
+oc_stable() { # oc_stable <expected version> <settle seconds>
+  local first second
+  wait_for 90 oc_info >/dev/null || return 1
+  first=$(oc_info) || return 1
+  [ "${first% *}" = "$1" ] || { warn "OpenCode menjawab versi ${first% *}, bukan $1"; return 1; }
+  sleep "$2"
+  second=$(oc_info) || return 1
+  [ "$first" = "$second" ] || { warn "proses OpenCode berganti (crash/restart) dalam $2 detik"; return 1; }
+}
+
+# Starts <release> on a spare port with the real config and empty data, as aao-agent.
+smoke_test() { # smoke_test <release dir> <version>
+  local tmp pid ok=1
+  tmp=$(mktemp -d /tmp/aao-smoke.XXXXXX)
+  chown aao-agent:aao-agent "$tmp"
+  ( cd "$tmp" && exec runuser -u aao-agent -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$tmp" XDG_CONFIG_HOME="$OC_CONFIG_HOME" \
+      XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state" XDG_CACHE_HOME="$tmp/cache" OPENCODE_SERVER_PASSWORD="$(oc_password)" \
+      "$(oc_bin "$1")" serve --hostname 127.0.0.1 --port "$SMOKE_PORT" ) >"$tmp/serve.log" 2>&1 &
+  pid=$!
+  local info
+  if info=$(wait_for 60 oc_info "http://127.0.0.1:$SMOKE_PORT" && oc_info "http://127.0.0.1:$SMOKE_PORT") && [ "${info% *}" = "$2" ]; then ok=0
+  else warn "uji server sementara gagal; log: $(tail -n 5 "$tmp/serve.log" | tr '\n' ' ')"; fi
+  kill "$pid" 2>/dev/null; pkill -u aao-agent -f "port $SMOKE_PORT" 2>/dev/null || true; wait "$pid" 2>/dev/null || true
+  rm -rf "$tmp"
+  return $ok
+}
+
+cmd_update_opencode() { # cmd_update_opencode [--auto] [spec]
+  local auto=0
+  [ "${1:-}" = --auto ] && { auto=1; shift; }
+  local spec=${1:-@opencode/cli@latest}
+  [ "$(id -u)" = 0 ] || die "jalankan sebagai root: sudo aao update opencode"
+  with_lock
+  local old_rel old_ver
+  old_rel=$(oc_current_release)
+  old_ver=$(oc_version_of "$OC_LINK") || die "OpenCode belum terpasang; jalankan: sudo aao install"
+
+  step "Update OpenCode ($old_ver → $spec)"
+  local target
+  if target=$(npm view "$spec" version 2>/dev/null) && [ -n "$target" ] && [ "$target" = "$old_ver" ]; then
+    info "sudah versi terbaru ($old_ver)"; return 0
+  fi
+  local new_rel new_ver
+  new_rel=$(install_oc_release "$spec") || { [ $auto = 1 ] && telegram_notify "⚠️ Update OpenCode gagal dipasang ($spec). Tetap di $old_ver."; die "gagal memasang $spec"; }
+  new_ver=$(oc_version_of "$new_rel")
+  if [ "$new_rel" = "$old_rel" ]; then info "sudah versi $new_ver"; return 0; fi
+  info "terpasang di $new_rel"
+
+  step "Menguji $new_ver dengan server sementara (config asli, data kosong)"
+  if ! smoke_test "$new_rel" "$new_ver"; then
+    rm -rf "$new_rel"
+    telegram_notify "⚠️ OpenCode $new_ver gagal diuji. Tetap di $old_ver; tidak ada yang diubah."
+    die "OpenCode $new_ver gagal diuji; tetap di $old_ver"
+  fi
+  info "lulus"
+
+  step "Mengganti $old_ver → $new_ver"
+  local db_backup=
+  if [ -f "$OC_DB" ]; then
+    db_backup=$BACKUPS/opencode-$old_ver-$(date +%Y%m%d-%H%M%S).db
+    sqlite_backup "$OC_DB" "$db_backup" || die "backup database OpenCode gagal; tidak ada yang diubah"
+    info "database OpenCode di-backup: $db_backup"
+  fi
+  switch_oc "$new_rel"
+  systemctl restart aao-agent.service
+  if oc_stable "$new_ver" 15; then
+    systemctl restart aao-bot.service
+    wait_for 60 bot_ready || warn "bot belum tersambung ke OpenCode $new_ver; lihat: aao doctor"
+    local keep
+    for keep in "$OC_RELEASES"/*; do
+      [ "$keep" = "$new_rel" ] || [ "$keep" = "$old_rel" ] || rm -rf "$keep"
+    done
+    ls -1t "$BACKUPS"/opencode-*.db 2>/dev/null | tail -n +4 | xargs -r rm -f
+    info "OpenCode $new_ver jalan (versi $old_ver disimpan untuk rollback)"
+    telegram_notify "✅ OpenCode diperbarui: $old_ver → $new_ver."
+    return 0
+  fi
+
+  step "Gagal; kembali ke $old_ver"
+  systemctl stop aao-agent.service
+  switch_oc "$old_rel"
+  if [ -n "$db_backup" ]; then
+    rm -f "$OC_DB-wal" "$OC_DB-shm"
+    install -o aao-agent -g aao-agent -m 0644 "$db_backup" "$OC_DB"
+    info "database OpenCode dikembalikan dari $db_backup"
+  fi
+  systemctl start aao-agent.service
+  if oc_stable "$old_ver" 5; then
+    systemctl restart aao-bot.service
+    rm -rf "$new_rel"
+    telegram_notify "⚠️ OpenCode $new_ver gagal setelah dijalankan; dikembalikan ke $old_ver."
+    die "OpenCode $new_ver gagal setelah dijalankan; dikembalikan ke $old_ver (journalctl -u aao-agent)"
+  fi
+  telegram_notify "🚨 Update OpenCode gagal DAN rollback ke $old_ver gagal. Periksa VPS: sudo aao doctor"
+  die "rollback ke $old_ver juga gagal; periksa: journalctl -u aao-agent -n 100"
+}
+
+cmd_update_bot() {
+  [ "$(id -u)" = 0 ] || die "jalankan sebagai root: sudo aao update bot"
+  with_lock
+  local branch prev next
+  branch=$(git -C "$SRC" rev-parse --abbrev-ref HEAD)
+  prev=$(git -C "$SRC" rev-parse HEAD)
+  step "Update bot ($branch)"
+  git -C "$SRC" fetch -q origin "$branch" || die "git fetch gagal"
+  next=$(git -C "$SRC" rev-parse FETCH_HEAD)
+  [ "$next" != "$prev" ] || { info "sudah terbaru (${prev:0:7})"; return 0; }
+  git -C "$SRC" merge -q --ff-only FETCH_HEAD || die "tidak bisa fast-forward ke origin/$branch (ada perubahan lokal di $SRC?)"
+  info "${prev:0:7} → ${next:0:7}"
+  if build_bot && install_units && systemctl restart aao-bot.service && wait_for 60 bot_live; then
+    wait_for 60 bot_ready || warn "bot jalan tapi belum tersambung ke OpenCode; lihat: aao doctor"
+    info "bot ${next:0:7} jalan"
+    return 0
+  fi
+  step "Gagal; kembali ke ${prev:0:7}"
+  git -C "$SRC" reset -q --hard "$prev"
+  build_bot && install_units && systemctl restart aao-bot.service && wait_for 60 bot_live ||
+    die "rollback bot juga gagal; periksa: journalctl -u aao-bot -n 100"
+  die "versi ${next:0:7} gagal; bot dikembalikan ke ${prev:0:7}"
+}
+
+cmd_backup() {
+  [ "$(id -u)" = 0 ] || die "jalankan sebagai root: sudo aao backup"
+  "$SRC/deploy/aao-backup.sh"
+}
+
+usage() {
+  sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+main() {
+  case "${1:-}" in
+    install) cmd_install ;;
+    doctor) cmd_doctor ;;
+    update)
+      case "${2:-}" in
+        opencode) shift 2; cmd_update_opencode "$@" ;;
+        bot) cmd_update_bot ;;
+        *) usage; exit 2 ;;
+      esac
+      ;;
+    backup) cmd_backup ;;
+    -h | --help | help | "") usage ;;
+    *) usage; exit 2 ;;
+  esac
+}
+
+main "$@"
+exit $?

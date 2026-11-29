@@ -1,0 +1,13 @@
+# Daily OpenCode update: installed beside the current version, tested on a spare port,
+# switched, and rolled back (binary + database) if the new version does not stay healthy.
+[Unit]
+Description=agent-ai-opencode: tested OpenCode update with rollback
+Documentation=https://github.com/mikhsanw/agent-ai-opencode
+After=network-online.target aao-agent.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/aao update opencode --auto
+TimeoutStartSec=30min
+Nice=10
