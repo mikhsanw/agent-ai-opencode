@@ -95,6 +95,12 @@ docker run -d --name "$C" --privileged --cgroupns=host --network host \
 for _ in $(seq 1 30); do run 'systemctl is-system-running 2>/dev/null | grep -qE "running|degraded"' && break; sleep 1; done
 # Node 22 in /usr/local (NodeSource is not reachable from this sandbox; on a VPS install.sh installs it).
 run 'cp -a /mnt/node /usr/local/node22 && ln -sf /usr/local/node22/bin/node /usr/local/bin/node && ln -sf /usr/local/node22/bin/npm /usr/local/bin/npm && node -v'
+# Behind an HTTPS proxy (CI or sandbox): trust its CA (E2E_CA_FILE) and send npm through it.
+# Only the test environment needs this; the installer itself is unchanged.
+if [ -n "${HTTPS_PROXY:-${https_proxy:-}}" ]; then
+  docker cp "${E2E_CA_FILE:?set E2E_CA_FILE to the proxy CA bundle}" "$C:/usr/local/share/ca-certificates/e2e-proxy.crt"
+  run "update-ca-certificates >/dev/null && npm config set -g proxy '${HTTPS_PROXY:-$https_proxy}' && npm config set -g https-proxy '${HTTPS_PROXY:-$https_proxy}' && npm config set -g cafile /etc/ssl/certs/ca-certificates.crt && npm view pm2 version"
+fi
 
 log "Instalasi lama palsu: bot (systemd), OpenCode lama (PM2), proses lepas, freqtrade (PM2)"
 run "set -e
@@ -105,7 +111,7 @@ printf '[Service]\nExecStart=/usr/local/bin/node /usr/lib/node_modules/@grinev/o
 systemctl daemon-reload && systemctl enable --now opencode-telegram-bot.service
 printf '#!/bin/sh\nsleep infinity\n' > /opt/old-opencode/opencode && chmod +x /opt/old-opencode/opencode
 echo '{\"exchange\":{\"key\":\"FREQTRADE-SECRET-KEY\"}}' > /home/ubuntu/freqtrade/config.json && chmod 600 /home/ubuntu/freqtrade/config.json
-npm install -g --silent pm2 >/dev/null && ln -sf /usr/local/node22/bin/pm2 /usr/local/bin/pm2
+npm install -g --no-audit --no-fund --loglevel=error pm2 >/dev/null; ln -sf /usr/local/node22/bin/pm2 /usr/local/bin/pm2
 pm2 start /opt/old-opencode/opencode --name opencode -- serve --port 4096 >/dev/null
 pm2 start /bin/sleep --name freqtrade -- infinity >/dev/null
 pm2 save >/dev/null && pm2 startup systemd -u root --hp /root >/dev/null && pm2 kill >/dev/null && systemctl start pm2-root
