@@ -189,7 +189,7 @@ let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
 #   kind: bot | opencode; manager: pm2 | system | user | process
 #   target: pm2 "<user>:<home>:<name>", unit name, "<uid>:<unit>" for user units, or the pid.
 old_processes() {
-  local d pid cmd kind user cg mgr target pm2 seen=" "
+  local d pid cmd kind user unit uunit mgr target pm2 seen=" "
   for d in /proc/[0-9]*; do
     pid=${d#/proc/}
     [ "$pid" = $$ ] || [ "$pid" = "$BASHPID" ] && continue
@@ -201,13 +201,17 @@ old_processes() {
     else continue; fi
     user=$(stat -c %U "$d" 2>/dev/null) || continue
     case "$user" in aao-agent | aao-bot) continue ;; esac
-    cg=$(grep -m1 -E '^(0::|[0-9]+:name=systemd:)' "$d/cgroup" 2>/dev/null | cut -d: -f3-)
+    # systemd's own answer (ps asks libsystemd); the raw cgroup path may carry a prefix, e.g. in a container.
+    unit=$(ps -o unit= -p "$pid" 2>/dev/null | tr -d ' ')
+    uunit=$(ps -o uunit= -p "$pid" 2>/dev/null | tr -d ' ')
+    # PM2 first: its apps live inside pm2-<user>.service, and stopping that unit would stop every
+    # PM2 app on the machine (freqtrade included), not just the old bot.
     if pm2=$(pm2_parent "$pid"); then
       mgr=pm2; target="${pm2% *}:${pm2#* }:$(pm2_name_of "${pm2% *}" "${pm2#* }" "$pid")"
-    elif [[ $cg =~ /user@([0-9]+)\.service/.*/([^/]+\.service)$ ]]; then
-      mgr=user; target="${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
-    elif [[ $cg =~ ^/system\.slice/([^/]+\.service)$ ]]; then
-      mgr=system; target=${BASH_REMATCH[1]}
+    elif [[ $unit == user@*.service ]] && [[ $uunit == *.service ]]; then
+      mgr=user; target="$(stat -c %u "$d"):$uunit"
+    elif [[ $unit == *.service ]]; then
+      mgr=system; target=$unit
     else
       mgr=process; target=$pid
     fi
