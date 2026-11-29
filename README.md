@@ -243,13 +243,60 @@ sudo systemctl restart aao-bot
 
 Update otomatis OpenCode yang diuji dulu sebelum dipakai (dan kembali ke versi lama jika gagal) direncanakan di fase 4. Sampai itu jadi, update dilakukan dengan perintah di atas.
 
+### Backup dan restore
+
+Yang penting ada di `/var/lib/aao-bot`:
+
+| Berkas | Isi | Di-backup |
+|---|---|---|
+| `aao/memory.db` | semua memori, skill, dan riwayat `/undo` | ya (wajib) |
+| `settings.json`, `aao/digest-state.json`, `aao/mcp-token`, `aao/opencode-memory.json` | proyek/sesi aktif, status digest, token MCP | ya |
+| `logs/` | log bot | tidak |
+| `/var/lib/aao-shared/MEMORY.md` | snapshot memori | tidak: dibuat ulang dari database setiap bot start |
+
+`memory.db` adalah SQLite mode WAL. **Jangan menyalinnya dengan `cp` saat bot jalan**, karena data terbaru masih di `memory.db-wal` dan salinannya bisa rusak. Skrip [`deploy/aao-backup.sh`](deploy/aao-backup.sh) memakai API backup SQLite. Bot tidak perlu dihentikan. Hasilnya diperiksa dengan `integrity_check`, dan backup lebih dari 14 hari dihapus.
+
+```bash
+sudo /opt/aao/src/deploy/aao-backup.sh          # → /var/backups/aao/<tanggal-jam>/{memory.db,bot-files.tar.gz}
+```
+
+Backup harian otomatis (jam 03.17), lognya ada di `journalctl -t aao-backup`:
+
+```bash
+echo '17 3 * * * root /opt/aao/src/deploy/aao-backup.sh 2>&1 | logger -t aao-backup' | sudo tee /etc/cron.d/aao-backup
+```
+
+Backup di disk VPS yang sama tidak menolong jika VPS-nya hilang. Salin rutin ke mesin lain, misalnya dari laptop Anda:
+
+```bash
+ssh user@vps 'sudo tar -C /var/backups/aao -cz .' > aao-backup-$(date +%F).tgz
+```
+
+Isinya pribadi (fakta tentang Anda dan token MCP), jadi simpan di tempat yang hanya Anda yang bisa membukanya.
+
+**Restore** (ganti `<folder>` dengan nama folder backup):
+
+```bash
+sudo systemctl stop aao-bot
+B=/var/backups/aao/<folder>
+sudo rm -f /var/lib/aao-bot/aao/memory.db-wal /var/lib/aao-bot/aao/memory.db-shm   # WAL lama tidak boleh tersisa
+sudo tar -C /var/lib/aao-bot -xzf "$B/bot-files.tar.gz"
+sudo install -o aao-bot -g aao-bot -m 0600 "$B/memory.db" /var/lib/aao-bot/aao/memory.db
+sudo chown -R aao-bot:aao-bot /var/lib/aao-bot && sudo chmod 0700 /var/lib/aao-bot
+sudo systemctl start aao-bot
+```
+
+Di VPS baru, jalankan dulu langkah 1–6 instalasi, lalu restore di atas.
+
+Tidak tercakup skrip ini: `/etc/aao/` (berisi rahasia: token bot, password OpenCode; catat terpisah di tempat aman), `/var/lib/aao-agent` (data OpenCode: API key provider dan riwayat sesi), dan `/srv/workspace` (proyek Anda, sebaiknya sudah ada di git).
+
 ### Uninstall
 
 ```bash
 sudo systemctl disable --now aao-bot aao-agent
 sudo rm /etc/systemd/system/aao-bot.service /etc/systemd/system/aao-agent.service && sudo systemctl daemon-reload
 sudo rm -rf /opt/aao /etc/aao /var/lib/aao-shared
-sudo userdel -r aao-bot; sudo userdel -r aao-agent   # -r ikut menghapus memori dan data agen
+sudo userdel -r aao-bot; sudo userdel -r aao-agent   # -r ikut menghapus memori dan data agen (backup dulu, lihat di atas)
 # /srv/workspace (proyek Anda) tidak dihapus
 ```
 
@@ -296,7 +343,7 @@ Belum diuji: efek sandbox systemd yang sebenarnya (`ProtectHome`, `MemoryMax`, d
 docs/PRD.md                rencana & keputusan desain (dengan bukti)
 packages/memory/           memori, dedup, pemindai rahasia, skill, MCP HTTP, auto-capture
 bot/                       opencode-telegram-bot (subtree upstream) + bot/src/aao (integrasi)
-deploy/                    unit systemd dan template config untuk instalasi di VPS
+deploy/                    unit systemd, template config, dan skrip backup untuk instalasi di VPS
 scripts/e2e-bot.mjs        e2e: bot + OpenCode V2 + model tiruan + Telegram tiruan
 scripts/fake-telegram.mjs  server Bot API tiruan untuk e2e
 ```
