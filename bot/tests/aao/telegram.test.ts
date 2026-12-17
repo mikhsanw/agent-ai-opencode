@@ -36,9 +36,6 @@ beforeEach(() => {
     digestHour: 20,
     readinessTimeoutMs: 1000,
     readinessMarginMs: 0,
-    recallEnabled: false,
-    recallDbPath: ":memory:",
-    recallSyncIntervalMs: 60_000,
   };
   runtime = new AaoRuntime(config);
 });
